@@ -1,0 +1,10 @@
+.DS_Store
+DerivedData/
+.github-derived/
+Payload/
+*.ipa
+*.xcarchive
+*.xcodeproj/
+*.xcworkspace/
+build/
+
