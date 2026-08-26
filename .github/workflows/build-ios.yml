@@ -2,9 +2,6 @@ name: Build Abfahrt IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -121,4 +118,3 @@ jobs:
           path: Abfahrt-build.log
           if-no-files-found: ignore
           retention-days: 30
-
