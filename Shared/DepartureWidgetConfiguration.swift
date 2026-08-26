@@ -162,7 +162,7 @@ struct WidgetLineOptionsProvider: DynamicOptionsProvider {
     var intent
 
     func results() async throws -> [WidgetLineEntity] {
-        guard let stop = intent?.stop?.transitStop else {
+        guard let stop = intent?.stop.transitStop else {
             return try await WidgetLineEntityQuery().suggestedEntities()
         }
         let departures = try await EFAClient(baseURL: SharedStore.loadSettings().apiBaseURL)
