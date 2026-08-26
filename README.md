@@ -1,4 +1,4 @@
-# Abfahrt
+# Abfahrt 2.0
 
 Eine vollständige native iOS-App für hochwertige Live-Abfahrten im VRR-Gebiet. Abfahrt kombiniert die kostenlose VRR-OpenService-Schnittstelle mit SwiftUI, MapKit, CoreLocation, WidgetKit, ActivityKit und AlarmKit.
 
@@ -6,11 +6,11 @@ Eine vollständige native iOS-App für hochwertige Live-Abfahrten im VRR-Gebiet.
 
 - Haltestellen in der Nähe mit frei wählbarem Radius
 - Karten- und Listenansicht
-- Live-Abfahrtsmonitor mit Soll-/Ist-Zeit, Verspätung, Ausfall und Gleis/Steig
+- Live-Abfahrtsmonitor mit verspätungsbereinigtem Countdown, Soll-/Ist-Zeit, Ausfall und Gleis/Steig
 - Haltestellen- und Liniensuche
-- Fahrtverlauf mit Haltestellenfolge und Karte, sofern der VRR ihn liefert
-- Favoriten und eine angeheftete Widget-Haltestelle
-- Home-Screen-, Lock-Screen- und StandBy-Widgets
+- vollständiger Fahrtverlauf mit Zwischenhalten, Live-Zeiten, Gleisen und Route auf der Karte
+- Favoriten und letzte Haltestellen als Widget-Vorschläge
+- direkt in iOS konfigurierbare Home-Screen-, Lock-Screen- und StandBy-Widgets: Haltestelle plus optionaler Linienfilter
 - Live Activity und Dynamic Island für eine begleitete Abfahrt
 - AlarmKit-Systemalarm plus lokale Mitteilung als Fallback
 - Siri-/Kurzbefehle, Deep Links und Hintergrundaktualisierung
@@ -39,6 +39,17 @@ Es sind keine geheimen API-Keys im Projekt enthalten.
 
 Der Workflow erstellt mit XcodeGen ein Xcode-Projekt, baut für ein generisches iOS-Gerät ohne Code Signing und verpackt `Payload/Abfahrt.app` als `Abfahrt-unsigned.ipa`. Bei einem Fehler wird `Abfahrt-build-log` hochgeladen. Zusätzlich wird immer das vollständige Projekt als `Abfahrt-Source-Code` bereitgestellt.
 
+Vor dem IPA-Build laufen Regressionstests für VRR-Koordinaten, Live-Verspätungen und Gleis-/Steigdaten.
+
+## Widget konfigurieren
+
+1. Abfahrt-Widget zum Home- oder Lock-Screen hinzufügen.
+2. Das Widget gedrückt halten und **Widget bearbeiten** wählen.
+3. Unter **Haltestelle** einen Favoriten/zuletzt geöffneten Halt auswählen oder nach einem VRR-Halt suchen.
+4. Optional unter **Linie** nur eine bestimmte Linie anzeigen lassen.
+
+Jedes Widget speichert seine eigene Auswahl. Die Stecknadel in der App dient weiterhin als Vorschlag und als Rückwärtskompatibilität für bereits vorhandene Widgets.
+
 ## Signierung
 
 Die IPA ist absichtlich unsigniert. Beim späteren Signieren müssen auch die Widget-Erweiterung und die App-Group-Entitlements berücksichtigt werden. Verwendete Bundle-IDs:
@@ -49,7 +60,7 @@ Widgets:   eu.rjuhas.abfahrt.widgets
 App Group: group.eu.rjuhas.abfahrt
 ```
 
-Wenn ein externer Signierdienst keine App Groups unterstützt, kann die App selbst weiterhin funktionieren; das Widget kann dann jedoch keine Favoriten mit der App teilen.
+Wenn ein externer Signierdienst keine App Groups unterstützt, kann die App selbst weiterhin funktionieren. Die Widget-Konfiguration kann Haltestellen weiterhin direkt über VRR auflösen; geteilte Favoriten und Offline-Zwischenspeicher stehen dann jedoch nicht zuverlässig zur Verfügung.
 
 ## Lokaler Build auf macOS
 
@@ -64,13 +75,13 @@ xcodebuild -project Abfahrt.xcodeproj -scheme Abfahrt -sdk iphoneos -destination
 ## Technische Grenzen
 
 - Widgets werden von iOS nach eigenem Zeitplan aktualisiert; die App kann kein sekündliches Widget-Refresh erzwingen.
+- Relative Zeiten im Widget laufen systemseitig weiter; neue VRR-Daten ruft iOS ungefähr im Fünf-Minuten-Rhythmus beziehungsweise nach eigenem Budget ab.
 - Ohne eigenen Push-Server aktualisiert sich eine Live Activity bei App-Laufzeit und Background-Refresh. Ihr Countdown läuft trotzdem systemseitig weiter.
 - AlarmKit ist für die zuverlässige prominente Erinnerung vorgesehen. Lokale Mitteilungen dienen zusätzlich als Fallback.
-- Der VRR entscheidet, ob für eine einzelne Abfahrt die komplette Haltestellenfolge verfügbar ist.
+- Die Detailansicht ergänzt den Abfahrtsmonitor bei Bedarf über den offiziellen VRR-TripStopTimes-Request. Falls eine Fahrt dort nicht auflösbar ist, bleibt die normale Abfahrtsinformation verfügbar.
 
 ## Datenschutz
 
 Kein Konto, keine Werbung, keine Analyse-SDKs und kein Tracking. Favoriten, Einstellungen und Erinnerungen werden lokal beziehungsweise in der App Group gespeichert. Standortdaten werden nur für die direkte VRR-Umkreissuche verwendet.
 
 Fahrplan- und Echtzeitdaten: Verkehrsverbund Rhein-Ruhr. Angaben ohne Gewähr. Abfahrt ist keine offizielle VRR-App.
-

@@ -13,7 +13,7 @@ struct FavoritesView: View {
                         if model.favorites.isEmpty {
                             EmptyGlassState(
                                 title: "Noch keine Favoriten",
-                                message: "Tippe bei einer Haltestelle auf den Stern. Deine Favoriten erscheinen hier und können das Abfahrts-Widget versorgen.",
+                                message: "Tippe bei einer Haltestelle auf den Stern. Favoriten erscheinen hier und direkt in der iOS-Widget-Auswahl.",
                                 symbol: "star"
                             )
                         } else {
@@ -27,7 +27,7 @@ struct FavoritesView: View {
                                             isFavorite: true
                                         )
                                         if model.pinnedStopID == stop.id {
-                                            Label("Im Widget angeheftet", systemImage: "pin.fill")
+                                            Label("Widget-Vorschlag", systemImage: "pin.fill")
                                                 .font(.caption.bold())
                                                 .foregroundStyle(.cyan)
                                         }
@@ -36,7 +36,7 @@ struct FavoritesView: View {
                                 .buttonStyle(.plain)
                                 .contextMenu {
                                     Button { model.pinForWidget(stop) } label: {
-                                        Label("Für Widget anheften", systemImage: "pin")
+                                        Label("Als Widget-Vorschlag", systemImage: "pin")
                                     }
                                     Button(role: .destructive) { model.toggleFavorite(stop) } label: {
                                         Label("Favorit entfernen", systemImage: "star.slash")
@@ -102,4 +102,3 @@ struct FavoritesView: View {
         model.reminders.filter { $0.departureDate > Date().addingTimeInterval(-300) }
     }
 }
-

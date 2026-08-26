@@ -20,12 +20,17 @@ Das Projekt setzt iOS 26.1 voraus. Dadurch können AlarmKit und Liquid Glass ohn
 
 - `Abfahrt` – Haupt-App, Bundle-ID `eu.rjuhas.abfahrt`
 - `AbfahrtWidgets` – Widget- und Live-Activity-Erweiterung, Bundle-ID `eu.rjuhas.abfahrt.widgets`
+- `AbfahrtTests` – Parser-Regressionstests für Simulator-Builds
 
 Die Extension wird durch XcodeGen als eingebettete, nicht signierte Dependency der Haupt-App gebaut. Beim späteren Signieren muss die `.appex` mit signiert werden.
 
 ## App Group
 
-`group.eu.rjuhas.abfahrt` teilt Favorit, Widget-Snapshot und Einstellungen. Der spätere Signierer muss eine passende Berechtigung bereitstellen. Ohne App Group bleibt die Haupt-App nutzbar, der Widget-Datenaustausch kann jedoch ausfallen.
+`group.eu.rjuhas.abfahrt` teilt Favoriten, Widget-Snapshots und Einstellungen. Jedes App-Intent-Widget enthält zusätzlich seine eigene Haltestellen- und Linienauswahl. Der spätere Signierer muss für Favoriten-/Cache-Sharing eine passende App-Group-Berechtigung bereitstellen.
+
+## Tests
+
+Der Workflow startet einen verfügbaren iPhone-Simulator und führt `AbfahrtTests` aus, bevor der Release-Gerätebuild beginnt. Abgesichert sind insbesondere die RapidJSON-Reihenfolge `[Breitengrad, Längengrad]`, Rahm als reale VRR-Koordinate, Plattform-Properties, Verspätungs-Fallback und TripStopTimes-Haltefolgen.
 
 ## Build-Fehler
 
@@ -34,4 +39,3 @@ Der Workflow lädt bei jedem fehlgeschlagenen Build `Abfahrt-build-log` hoch. Di
 ## Kein Push-Backend
 
 Das Projekt benötigt keinen eigenen Server. Deshalb gibt es keine APNs-Remote-Updates für Live Activities. Alle Netzabfragen erfolgen direkt vom Gerät beziehungsweise Widget an den eingestellten VRR-/EFA-Server.
-

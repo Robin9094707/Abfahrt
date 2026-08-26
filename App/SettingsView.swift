@@ -179,10 +179,13 @@ struct SettingsView: View {
     private var widgetCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(title: "Widgets & Dynamic Island", subtitle: "Systemweit auf einen Blick")
-                infoRow("Widget-Haltestelle", model.pinnedStop?.displayName ?? "Noch keine angeheftet", symbol: "pin.fill")
+                SectionHeader(title: "Widgets & Dynamic Island", subtitle: "In iOS direkt konfigurierbar")
+                infoRow("Widget-Vorschlag", model.pinnedStop?.displayName ?? "Noch keine Haltestelle", symbol: "pin.fill")
                 infoRow("Aktive Live Activities", "\(model.liveActivityService.activeDepartureIDs.count)", symbol: "dynamic.island")
-                Text("Halte eine Favoritenkarte gedrückt oder tippe in einer Haltestelle auf die Stecknadel. Danach kannst du Abfahrt über den Home-Screen hinzufügen.")
+                Label("Widget gedrückt halten › Widget bearbeiten", systemImage: "hand.tap.fill")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.cyan)
+                Text("Dort kannst du jede VRR-Haltestelle suchen und optional genau eine Linie filtern. Die Stecknadel in der App bleibt nur als Vorschlag für neue Widgets erhalten.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -230,7 +233,7 @@ struct SettingsView: View {
     private var aboutCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
-                SectionHeader(title: "Über Abfahrt", subtitle: "Version 1.0.0 · Build 1")
+                SectionHeader(title: "Über Abfahrt", subtitle: "Version 2.0.0 · Build 2")
                 Text("Entwickelt für Robin mit SwiftUI, MapKit, CoreLocation, WidgetKit, ActivityKit und AlarmKit.")
                     .font(.subheadline)
                 Link("Quellcode auf GitHub", destination: URL(string: "https://github.com/Robin9094707/Abfahrt")!)
@@ -348,4 +351,3 @@ struct DebugConsoleView: View {
         }
     }
 }
-

@@ -114,6 +114,10 @@ final class AbfahrtModel {
         return departures
     }
 
+    func details(for departure: Departure) async throws -> Departure {
+        try await client.details(for: departure)
+    }
+
     func searchStops(_ query: String) async throws -> [TransitStop] {
         try await client.searchStops(query: query)
     }

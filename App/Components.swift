@@ -21,7 +21,11 @@ struct DepartureRow: View {
                 }
                 HStack(spacing: 7) {
                     if let platform = departure.platformText {
-                        Label(platform, systemImage: "signpost.right")
+                        StatusPill(
+                            text: platform,
+                            color: departure.hasPlatformChange ? .orange : .cyan,
+                            symbol: departure.hasPlatformChange ? "arrow.triangle.swap" : "signpost.right.fill"
+                        )
                     }
                     if !departure.isRealtime {
                         Label("nur Fahrplan", systemImage: "clock")
@@ -29,6 +33,13 @@ struct DepartureRow: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+                if departure.isRealtime, departure.delayMinutes != 0 {
+                    Text(departure.timingDetailText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
             }
 
             Spacer(minLength: 6)
@@ -40,11 +51,13 @@ struct DepartureRow: View {
                     .strikethrough(departure.isCancelled, color: .red)
                 DepartureCountdown(date: departure.effectiveTime)
                     .font(.caption.bold())
-                    .foregroundStyle(departure.isCancelled ? .red : .primary)
+                    .foregroundStyle(departure.isCancelled ? .red : departure.delayMinutes > 0 ? .orange : .primary)
                 if departure.isCancelled {
                     StatusPill(text: "Ausfall", color: .red, symbol: "xmark.octagon.fill")
                 } else if departure.delayMinutes > 0 {
-                    StatusPill(text: "+\(departure.delayMinutes)", color: .orange, symbol: "clock.badge.exclamationmark")
+                    StatusPill(text: "+\(departure.delayMinutes) Min", color: .orange, symbol: "clock.badge.exclamationmark")
+                } else if departure.delayMinutes < 0 {
+                    StatusPill(text: "\(departure.delayMinutes) Min", color: .blue, symbol: "clock.arrow.2.circlepath")
                 } else if departure.isRealtime {
                     StatusPill(text: "pünktlich", color: .green, symbol: "checkmark")
                 }
@@ -110,9 +123,16 @@ struct StopCard: View {
                                 LineBadge(line: departure.line, mode: departure.mode, compact: true)
                                 Text(departure.effectiveTime.abfahrtTime)
                                     .font(.caption.bold()).monospacedDigit()
-                                Text(departure.isCancelled ? "Ausfall" : departure.statusText)
+                                Text(
+                                    [departure.platformText, departure.isCancelled ? "Ausfall" : departure.statusText]
+                                        .compactMap { $0 }
+                                        .joined(separator: " · ")
+                                )
                                     .font(.caption2)
-                                    .foregroundStyle(departure.isCancelled ? .red : .secondary)
+                                    .foregroundStyle(
+                                        departure.isCancelled ? .red : departure.hasPlatformChange ? .orange : .secondary
+                                    )
+                                    .lineLimit(1)
                             }
                             if departure.id != departures.prefix(3).last?.id {
                                 Divider().frame(height: 48)
@@ -150,4 +170,3 @@ struct PermissionCard: View {
         }
     }
 }
-

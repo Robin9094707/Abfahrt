@@ -2,6 +2,9 @@ name: Build Abfahrt IPA
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -39,7 +42,7 @@ jobs:
           plutil -lint App/Info.plist WidgetExtension/Info.plist
           plutil -lint App/Abfahrt.entitlements WidgetExtension/AbfahrtWidgets.entitlements
           test -f App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
-          find App Shared WidgetExtension -name '*.swift' -print | sort
+          find App Shared WidgetExtension Tests -name '*.swift' -print | sort
 
       - name: Generate Xcode project
         shell: bash
@@ -47,6 +50,32 @@ jobs:
           set -euo pipefail
           xcodegen generate --spec project.yml
           xcodebuild -project Abfahrt.xcodeproj -scheme Abfahrt -showBuildSettings >/dev/null
+
+      - name: Run regression tests
+        shell: bash
+        run: |
+          set -o pipefail
+          SIMULATOR_UDID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin).get("devices", {})
+          for runtime, entries in devices.items():
+              if "iOS" not in runtime:
+                  continue
+              for device in entries:
+                  if device.get("isAvailable") and device.get("name", "").startswith("iPhone"):
+                      print(device["udid"])
+                      raise SystemExit
+          ')"
+          test -n "$SIMULATOR_UDID"
+          xcodebuild \
+            -project Abfahrt.xcodeproj \
+            -scheme Abfahrt \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$PWD/.github-tests" \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee Abfahrt-tests-build.log
 
       - name: Build unsigned app
         id: build
@@ -116,5 +145,14 @@ jobs:
         with:
           name: Abfahrt-build-log
           path: Abfahrt-build.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload test compile log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Abfahrt-tests-build-log
+          path: Abfahrt-tests-build.log
           if-no-files-found: ignore
           retention-days: 30

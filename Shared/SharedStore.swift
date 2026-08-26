@@ -9,6 +9,7 @@ enum SharedStore {
         static let recentStops = "recentStops.v1"
         static let pinnedStopID = "pinnedStopID.v1"
         static let widgetSnapshot = "widgetSnapshot.v1"
+        static let widgetSnapshots = "widgetSnapshots.v2"
         static let reminders = "reminders.v1"
     }
 
@@ -25,7 +26,7 @@ enum SharedStore {
     }
 
     static func loadFavorites() -> [TransitStop] {
-        load([TransitStop].self, key: Key.favorites) ?? []
+        (load([TransitStop].self, key: Key.favorites) ?? []).map(\.normalizedCoordinateOrder)
     }
 
     static func saveFavorites(_ stops: [TransitStop]) {
@@ -33,7 +34,7 @@ enum SharedStore {
     }
 
     static func loadRecentStops() -> [TransitStop] {
-        load([TransitStop].self, key: Key.recentStops) ?? []
+        (load([TransitStop].self, key: Key.recentStops) ?? []).map(\.normalizedCoordinateOrder)
     }
 
     static func saveRecentStops(_ stops: [TransitStop]) {
@@ -46,11 +47,25 @@ enum SharedStore {
     }
 
     static func loadWidgetSnapshot() -> WidgetBoardSnapshot? {
-        load(WidgetBoardSnapshot.self, key: Key.widgetSnapshot)
+        load(WidgetBoardSnapshot.self, key: Key.widgetSnapshot).map(normalizedSnapshot)
     }
 
     static func saveWidgetSnapshot(_ snapshot: WidgetBoardSnapshot) {
         save(snapshot, key: Key.widgetSnapshot)
+        var snapshots = loadWidgetSnapshots()
+        snapshots[snapshot.stop.id] = snapshot
+        if snapshots.count > 20 {
+            let keep = snapshots.values
+                .sorted { $0.updatedAt > $1.updatedAt }
+                .prefix(20)
+            snapshots = Dictionary(uniqueKeysWithValues: keep.map { ($0.stop.id, $0) })
+        }
+        save(snapshots, key: Key.widgetSnapshots)
+    }
+
+    static func loadWidgetSnapshot(for stopID: String) -> WidgetBoardSnapshot? {
+        loadWidgetSnapshots()[stopID].map(normalizedSnapshot)
+            ?? loadWidgetSnapshot().flatMap { $0.stop.id == stopID ? $0 : nil }
     }
 
     static func loadReminders() -> [DepartureReminder] {
@@ -62,8 +77,34 @@ enum SharedStore {
     }
 
     static func resetUserData() {
-        [Key.settings, Key.favorites, Key.recentStops, Key.pinnedStopID, Key.widgetSnapshot, Key.reminders]
+        [Key.settings, Key.favorites, Key.recentStops, Key.pinnedStopID, Key.widgetSnapshot, Key.widgetSnapshots, Key.reminders]
             .forEach { defaults.removeObject(forKey: $0) }
+    }
+
+    private static func loadWidgetSnapshots() -> [String: WidgetBoardSnapshot] {
+        load([String: WidgetBoardSnapshot].self, key: Key.widgetSnapshots) ?? [:]
+    }
+
+    private static func normalizedSnapshot(_ snapshot: WidgetBoardSnapshot) -> WidgetBoardSnapshot {
+        var snapshot = snapshot
+        snapshot.stop = snapshot.stop.normalizedCoordinateOrder
+        snapshot.departures = snapshot.departures.map { departure in
+            var departure = departure
+            departure.stop = departure.stop.normalizedCoordinateOrder
+            departure.route = departure.route.map { routeStop in
+                var routeStop = routeStop
+                if let coordinate = routeStop.coordinate {
+                    routeStop.coordinate = TransitCoordinate.normalized(
+                        first: coordinate.latitude,
+                        second: coordinate.longitude,
+                        preferFirstAsLatitude: true
+                    )
+                }
+                return routeStop
+            }
+            return departure
+        }
+        return snapshot
     }
 
     private static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
@@ -80,4 +121,3 @@ enum SharedStore {
         defaults.set(data, forKey: key)
     }
 }
-

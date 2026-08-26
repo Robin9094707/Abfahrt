@@ -77,6 +77,46 @@ struct EFAClient: Sendable {
         return try EFAParser.departures(from: data, requestedStop: stop)
     }
 
+    /// Lädt die vollständige Haltefolge nur für eine geöffnete Fahrt. Der
+    /// VRR-DM-Request liefert sie trotz `includeCompleteStopSeq` nicht für jede
+    /// Abfahrt; TripStopTimes ist dafür die dokumentierte Detailquelle.
+    func details(for departure: Departure) async throws -> Departure {
+        guard departure.route.count < 2,
+              let lineID = departure.serviceLineID,
+              let stopID = departure.serviceStopID,
+              let tripCode = departure.tripCode else { return departure }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Europe/Berlin")
+        formatter.dateFormat = "yyyyMMdd"
+        let date = formatter.string(from: departure.plannedTime)
+        formatter.dateFormat = "HHmm"
+        let time = formatter.string(from: departure.plannedTime)
+
+        let data = try await request(
+            endpoint: "XML_TRIPSTOPTIMES_REQUEST",
+            queryItems: [
+                .init(name: "outputFormat", value: "rapidJSON"),
+                .init(name: "version", value: Self.interfaceVersion),
+                .init(name: "language", value: "de"),
+                .init(name: "line", value: lineID),
+                .init(name: "stopID", value: stopID),
+                .init(name: "tripCode", value: tripCode),
+                .init(name: "date", value: date),
+                .init(name: "time", value: time),
+                .init(name: "tStOTType", value: "ALL"),
+                .init(name: "useRealtime", value: "1"),
+                .init(name: "coordOutputFormat", value: "WGS84[dd.ddddd]")
+            ]
+        )
+        let route = try EFAParser.journeyStops(from: data)
+        guard !route.isEmpty else { return departure }
+        var enriched = departure
+        enriched.route = route
+        return enriched
+    }
+
     func searchLines(query: String, limit: Int = 30) async throws -> [TransitLine] {
         let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return [] }
@@ -126,7 +166,7 @@ struct EFAClient: Sendable {
                     cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                     timeoutInterval: timeout
                 )
-                request.setValue("Abfahrt-iOS/1.0 (+https://github.com/Robin9094707/Abfahrt)", forHTTPHeaderField: "User-Agent")
+                request.setValue("Abfahrt-iOS/2.0 (+https://github.com/Robin9094707/Abfahrt)", forHTTPHeaderField: "User-Agent")
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
 
                 let (data, response) = try await URLSession.shared.data(for: request)
@@ -253,6 +293,20 @@ enum EFAParser {
             .sorted { $0.effectiveTime < $1.effectiveTime }
     }
 
+    static func journeyStops(from data: Data) throws -> [JourneyStop] {
+        let root = try JSONSerialization.jsonObject(with: data)
+        if let message = serviceError(in: root) { throw EFAError.service(message) }
+        let sequences = arrays(
+            named: ["locationSequence", "stopSequence", "onwardLocations", "previousLocations"],
+            in: root
+        )
+        for sequence in sequences.sorted(by: { $0.count > $1.count }) {
+            let stops = parseJourneyStops(sequence)
+            if !stops.isEmpty { return stops }
+        }
+        return []
+    }
+
     static func lines(from data: Data, matching query: String, limit: Int) throws -> [TransitLine] {
         let root = try JSONSerialization.jsonObject(with: data)
         if let message = serviceError(in: root) { throw EFAError.service(message) }
@@ -324,7 +378,7 @@ enum EFAParser {
             ?? parseClassicDate(dictionary["dateTime"])
             ?? parseDate(dictionary["plannedTime"])
         guard let planned else { return nil }
-        let estimated = parseDate(dictionary["departureTimeEstimated"])
+        let reportedEstimated = parseDate(dictionary["departureTimeEstimated"])
             ?? parseClassicDate(dictionary["realDateTime"])
             ?? parseDate(dictionary["estimatedTime"])
 
@@ -341,7 +395,21 @@ enum EFAParser {
         )
 
         let realtimeStrings = stringArray(dictionary["realtimeStatus"])
-        let delayValue = int(transportation["delay"] ?? dictionary["delay"])
+        let transportationProperties = propertyMap(transportation["properties"])
+        let properties = propertyMap(dictionary["properties"])
+        let location = dictionaryValue(dictionary["location"])
+        let locationProperties = propertyMap(location?["properties"])
+        let parentProperties = propertyMap(dictionaryValue(location?["parent"])?["properties"])
+        let delayValue = int(
+            transportation["delay"]
+                ?? dictionary["delay"]
+                ?? propertyValue(in: [properties, transportationProperties], keys: ["delay", "Delay"])
+        )
+        let estimated: Date? = {
+            if let reportedEstimated { return reportedEstimated }
+            guard let delayValue, delayValue != -9999, abs(delayValue) <= 24 * 60 else { return nil }
+            return planned.addingTimeInterval(TimeInterval(delayValue * 60))
+        }()
         let isCancelled = bool(dictionary["isCancelled"])
             || realtimeStrings.contains(where: { $0.localizedCaseInsensitiveContains("CANCEL") })
             || string(dictionary["realtimeTripStatus"])?.localizedCaseInsensitiveContains("CANCEL") == true
@@ -351,17 +419,21 @@ enum EFAParser {
             || !realtimeStrings.isEmpty
             || (delayValue != nil && delayValue != -9999)
 
-        let properties = propertyMap(dictionary["properties"])
-        let locationProperties = dictionaryValue(dictionary["location"]).map { propertyMap($0["properties"]) } ?? [:]
         let platform = string(
             dictionary["platform"]
                 ?? dictionary["platformName"]
-                ?? properties["platform"]
-                ?? properties["platformName"]
-                ?? locationProperties["platform"]
-                ?? locationProperties["platformName"]
+                ?? propertyValue(
+                    in: [properties, locationProperties],
+                    keys: ["platformActual", "actualPlatformName", "platformName", "platform", "stopPosition"]
+                )
         )
-        let plannedPlatform = string(dictionary["platformPlanned"] ?? properties["plannedPlatform"])
+        let plannedPlatform = string(
+            dictionary["platformPlanned"]
+                ?? propertyValue(
+                    in: [properties, locationProperties],
+                    keys: ["plannedPlatformName", "platformPlanned", "plannedPlatform", "stoppingPointPlanned"]
+                )
+        )
 
         let route = parseRoute(dictionary)
         let messages = parseMessages(dictionary)
@@ -371,6 +443,11 @@ enum EFAParser {
         let externalID = string(dictionary["id"] ?? dictionary["stopEventId"] ?? properties["AVMSTripID"])
         let stableID = externalID ?? [stop.id, line, String(Int(planned.timeIntervalSince1970)), destination]
             .joined(separator: "|")
+
+        let originDictionary = dictionaryValue(transportation["origin"])
+        let serviceStopID = string(
+            propertyValue(in: [locationProperties, parentProperties, properties], keys: ["stopId", "stopID"])
+        ) ?? stop.id
 
         return Departure(
             id: stableID,
@@ -387,7 +464,13 @@ enum EFAParser {
             isRealtime: isRealtime,
             isCancelled: isCancelled,
             route: route,
-            messages: messages
+            messages: messages,
+            serviceLineID: string(transportation["id"] ?? transportation["lineID"] ?? transportation["stateless"]),
+            serviceStopID: serviceStopID,
+            tripCode: string(propertyValue(in: [transportationProperties, properties], keys: ["tripCode", "TripCode"])),
+            origin: string(originDictionary?["name"] ?? originDictionary?["disassembledName"]),
+            trainNumber: string(propertyValue(in: [transportationProperties, properties], keys: ["trainNumber", "vehicleNumber"])),
+            occupancy: string(propertyValue(in: [locationProperties, properties], keys: ["occupancy", "occupancyStatus"]))
         )
     }
 
@@ -396,16 +479,20 @@ enum EFAParser {
         let onward = (dictionary["onwardLocations"] as? [Any])
             ?? (dictionary["stopSequence"] as? [Any])
             ?? []
-        let all = previous + onward
+        return parseJourneyStops(previous + onward)
+    }
+
+    private static func parseJourneyStops(_ values: [Any]) -> [JourneyStop] {
         var seen = Set<String>()
 
-        return all.compactMap { value -> JourneyStop? in
+        return values.compactMap { value -> JourneyStop? in
             guard let item = value as? [String: Any] else { return nil }
             let location = dictionaryValue(item["location"]) ?? item
             guard let stop = parseStop(location) else { return nil }
             let key = "\(stop.id)|\(parseDate(item["arrivalTimePlanned"])?.timeIntervalSince1970 ?? 0)"
             guard !seen.contains(key) else { return nil }
             seen.insert(key)
+            let itemProperties = propertyMap(item["properties"])
             return JourneyStop(
                 id: key,
                 name: stop.displayName,
@@ -414,19 +501,28 @@ enum EFAParser {
                 estimatedArrival: parseDate(item["arrivalTimeEstimated"]) ?? parseClassicDate(item["realArrivalDateTime"]),
                 plannedDeparture: parseDate(item["departureTimePlanned"]) ?? parseClassicDate(item["departureDateTime"]),
                 estimatedDeparture: parseDate(item["departureTimeEstimated"]) ?? parseClassicDate(item["realDepartureDateTime"]),
-                platform: string(item["platform"] ?? propertyMap(item["properties"])["platform"]),
+                platform: string(
+                    item["platform"]
+                        ?? item["platformName"]
+                        ?? propertyValue(
+                            in: [itemProperties],
+                            keys: ["platformName", "platform", "plannedPlatformName", "stoppingPointPlanned"]
+                        )
+                ),
                 isCancelled: bool(item["isCancelled"])
-                    || stringArray(item["realtimeStatus"]).contains(where: { $0.contains("CANCEL") })
+                    || stringArray(item["realtimeStatus"]).contains(where: {
+                        $0.localizedCaseInsensitiveContains("CANCEL")
+                    })
             )
         }
     }
 
     private static func parseMessages(_ dictionary: [String: Any]) -> [ServiceMessage] {
-        let arrays = [dictionary["infos"], dictionary["messages"], dictionary["infoLinks"]]
+        let messageArrays = arrays(named: ["infos", "messages", "infoLinks", "serviceMessages"], in: dictionary)
         var seen = Set<String>()
         var result: [ServiceMessage] = []
 
-        for array in arrays.compactMap({ $0 as? [Any] }) {
+        for array in messageArrays {
             for value in array {
                 guard let item = value as? [String: Any] else { continue }
                 let title = string(item["subtitle"] ?? item["title"] ?? item["name"] ?? item["infoText"])
@@ -451,6 +547,12 @@ enum EFAParser {
         let type = string(dictionary["type"] ?? dictionary["anyType"] ?? dictionary["objectType"])?.lowercased()
         if let type, ["poi", "street", "address", "locality"].contains(where: { type.contains($0) }) {
             return nil
+        }
+
+        if let type, (type.contains("platform") || type.contains("track") || type.contains("bus_point")),
+           let parent = dictionaryValue(dictionary["parent"]), var stop = parseStop(parent) {
+            stop.coordinate = parseCoordinate(dictionary["coord"] ?? dictionary["coordinate"]) ?? stop.coordinate
+            return stop
         }
 
         guard let id = string(
@@ -580,9 +682,8 @@ enum EFAParser {
 
     private static func parseCoordinate(_ value: Any?) -> TransitCoordinate? {
         if let array = value as? [Any], array.count >= 2,
-           let longitude = double(array[0]), let latitude = double(array[1]) {
-            let coordinate = TransitCoordinate(latitude: latitude, longitude: longitude)
-            return coordinate.isValid ? coordinate : nil
+           let first = double(array[0]), let second = double(array[1]) {
+            return TransitCoordinate.normalized(first: first, second: second, preferFirstAsLatitude: true)
         }
         if let dictionary = value as? [String: Any] {
             let latitude = double(dictionary["latitude"] ?? dictionary["lat"] ?? dictionary["y"])
@@ -594,9 +695,8 @@ enum EFAParser {
         }
         if let text = string(value) {
             let parts = text.split(separator: ":")
-            if parts.count >= 2, let longitude = Double(parts[0]), let latitude = Double(parts[1]) {
-                let coordinate = TransitCoordinate(latitude: latitude, longitude: longitude)
-                return coordinate.isValid ? coordinate : nil
+            if parts.count >= 2, let first = Double(parts[0]), let second = Double(parts[1]) {
+                return TransitCoordinate.normalized(first: first, second: second, preferFirstAsLatitude: false)
             }
         }
         return nil
@@ -640,6 +740,7 @@ enum EFAParser {
     }
 
     private static func propertyMap(_ value: Any?) -> [String: Any] {
+        if let dictionary = value as? [String: Any] { return dictionary }
         guard let array = value as? [Any] else { return [:] }
         var result: [String: Any] = [:]
         for item in array.compactMap({ $0 as? [String: Any] }) {
@@ -648,6 +749,18 @@ enum EFAParser {
             }
         }
         return result
+    }
+
+    private static func propertyValue(in maps: [[String: Any]], keys: [String]) -> Any? {
+        for map in maps {
+            for key in keys {
+                if let value = map[key] { return value }
+                if let match = map.first(where: { $0.key.localizedCaseInsensitiveCompare(key) == .orderedSame }) {
+                    return match.value
+                }
+            }
+        }
+        return nil
     }
 
     private static func dictionaryValue(_ value: Any?) -> [String: Any]? {
@@ -697,4 +810,3 @@ enum EFAParser {
         return earthRadius * 2 * atan2(sqrt(h), sqrt(1 - h))
     }
 }
-

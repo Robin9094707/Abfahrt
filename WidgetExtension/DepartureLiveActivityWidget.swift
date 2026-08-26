@@ -59,7 +59,8 @@ struct DepartureLiveActivityWidget: Widget {
             }
             HStack {
                 if let platform = context.state.platform {
-                    Label("Gleis \(platform)", systemImage: "signpost.right").font(.caption)
+                    Label(platformText(platform, mode: context.attributes.mode), systemImage: "signpost.right")
+                        .font(.caption.bold())
                 }
                 Spacer()
                 statePill(context.state)
@@ -104,5 +105,15 @@ struct DepartureLiveActivityWidget: Widget {
         let encoded = departureID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? departureID
         return URL(string: "abfahrt://departure/\(encoded)")
     }
-}
 
+    private func platformText(_ platform: String, mode: TransitMode) -> String {
+        var value = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("gl.") {
+            value = String(value.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        if value.lowercased().hasPrefix("gleis") || value.lowercased().hasPrefix("steig") {
+            return value
+        }
+        return "\(mode.usesRailwayPlatform ? "Gleis" : "Steig") \(value)"
+    }
+}

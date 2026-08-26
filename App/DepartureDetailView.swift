@@ -116,7 +116,7 @@ struct DepartureDetailView: View {
                     )
                     detailTile(
                         title: "Gleis / Steig",
-                        value: departure.platform ?? "–",
+                        value: departure.platformText ?? "Nicht gemeldet",
                         symbol: "signpost.right"
                     )
                     detailTile(
@@ -124,6 +124,21 @@ struct DepartureDetailView: View {
                         value: departure.isRealtime ? "Ja" : "Nein",
                         symbol: departure.isRealtime ? "dot.radiowaves.left.and.right" : "clock"
                     )
+                }
+
+                if departure.hasPlatformChange {
+                    Divider()
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.swap")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Gleis-/Steigwechsel").font(.subheadline.bold())
+                            Text("Statt \(departure.plannedPlatformText ?? "der Planung") jetzt \(departure.platformText ?? "anderen Abfahrtsort")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
                 }
             }
         }
@@ -226,7 +241,11 @@ struct DepartureDetailView: View {
                 HStack {
                     SectionHeader(
                         title: "Fahrtverlauf",
-                        subtitle: departure.route.isEmpty ? "Keine vollständige Sequenz verfügbar" : "\(departure.route.count) gemeldete Halte"
+                        subtitle: isRefreshing && departure.route.isEmpty
+                            ? "Komplette Haltefolge wird geladen …"
+                            : departure.route.isEmpty
+                                ? "Keine vollständige Sequenz verfügbar"
+                                : "\(departure.route.count) Halte · inklusive Live-Zeiten"
                     )
                     if routeCoordinates.count >= 2 {
                         Button { withAnimation(.snappy) { showRouteMap.toggle() } } label: {
@@ -238,6 +257,13 @@ struct DepartureDetailView: View {
 
                 if showRouteMap, routeCoordinates.count >= 2 {
                     routeMap
+                } else if isRefreshing, departure.route.isEmpty {
+                    HStack(spacing: 12) {
+                        ProgressView().tint(.cyan)
+                        Text("Fahrtverlauf und Zwischenhalte laden …")
+                            .font(.subheadline.bold())
+                    }
+                    .padding(.vertical, 12)
                 } else if departure.route.isEmpty {
                     ContentUnavailableView(
                         "Fahrtfolge nicht geliefert",
@@ -277,10 +303,23 @@ struct DepartureDetailView: View {
                 Text("Fahrtdetails").font(.headline)
                 infoRow("Verkehrsmittel", departure.mode.title, symbol: departure.mode.symbol)
                 infoRow("Linie", departure.lineName ?? departure.line, symbol: "number")
+                if let origin = departure.origin {
+                    infoRow("Start der Fahrt", origin, symbol: "point.bottomleft.filled.forward.to.point.topright.scurvepath")
+                }
+                infoRow("Fahrtziel", departure.destination, symbol: "flag.checkered")
+                if let trainNumber = departure.trainNumber {
+                    infoRow("Fahrzeug-/Zugnummer", trainNumber, symbol: "number.square")
+                }
                 infoRow("Betreiber", departure.operatorName ?? "Nicht angegeben", symbol: "building.2")
                 infoRow("Datenstatus", departure.isRealtime ? "Echtzeitüberwacht" : "Nur Soll-Fahrplan", symbol: "dot.radiowaves.left.and.right")
-                if let plannedPlatform = departure.plannedPlatform, plannedPlatform != departure.platform {
-                    infoRow("Geplanter Steig", plannedPlatform, symbol: "arrow.triangle.swap")
+                if let occupancy = departure.occupancyText {
+                    infoRow("Auslastung", occupancy, symbol: "person.3")
+                }
+                if let platform = departure.platformText {
+                    infoRow("Abfahrtsort", platform, symbol: "signpost.right.fill")
+                }
+                if departure.hasPlatformChange, let plannedPlatform = departure.plannedPlatformText {
+                    infoRow("Ursprünglich geplant", plannedPlatform, symbol: "arrow.triangle.swap")
                 }
             }
         }
@@ -335,10 +374,16 @@ struct DepartureDetailView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(stop.name).font(.subheadline.bold()).lineLimit(2)
+                Text(stop.name)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(isCurrent(stop) ? departure.mode.tintColor : .primary)
+                    .lineLimit(2)
                 HStack(spacing: 8) {
                     if let time = stop.effectiveTime { Text(time.abfahrtTime).monospacedDigit() }
-                    if let platform = stop.platform { Text("Steig \(platform)") }
+                    if let platform = routePlatformText(stop.platform) { Text(platform) }
+                    if let delay = stop.delayMinutes, delay > 0 {
+                        Text("+\(delay) Min").foregroundStyle(.orange)
+                    }
                     if stop.isCancelled { Text("Ausfall").foregroundStyle(.red) }
                 }
                 .font(.caption)
@@ -411,10 +456,32 @@ struct DepartureDetailView: View {
                         && abs($0.plannedTime.timeIntervalSince(departure.plannedTime)) < 10 * 60
                 }) {
                 departure = exact
+                do {
+                    departure = try await model.details(for: exact)
+                } catch {
+                    DebugLogger.shared.log("Journey detail enrichment error: \(error)")
+                }
             }
         } catch {
             DebugLogger.shared.log("Departure detail refresh error: \(error)")
         }
     }
-}
 
+    private func isCurrent(_ stop: JourneyStop) -> Bool {
+        stop.id.hasPrefix(departure.stop.id + "|")
+            || stop.name.localizedCaseInsensitiveContains(departure.stop.name)
+    }
+
+    private func routePlatformText(_ value: String?) -> String? {
+        guard var value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        if value.lowercased().hasPrefix("gl.") {
+            value = String(value.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        if value.lowercased().hasPrefix("gleis") || value.lowercased().hasPrefix("steig") {
+            return value
+        }
+        return "\(departure.mode.usesRailwayPlatform ? "Gleis" : "Steig") \(value)"
+    }
+}

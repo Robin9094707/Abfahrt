@@ -162,7 +162,7 @@ struct StopDetailView: View {
             Button { model.pinForWidget(stop) } label: {
                 Image(systemName: model.pinnedStopID == stop.id ? "pin.fill" : "pin")
             }
-            .accessibilityLabel("Für Widget anheften")
+            .accessibilityLabel("Als Widget-Vorschlag merken")
 
             Button { model.toggleFavorite(stop) } label: {
                 Image(systemName: model.isFavorite(stop) ? "star.fill" : "star")

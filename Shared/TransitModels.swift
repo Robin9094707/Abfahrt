@@ -7,6 +7,48 @@ struct TransitCoordinate: Codable, Hashable, Sendable {
     var isValid: Bool {
         (-90...90).contains(latitude) && (-180...180).contains(longitude)
     }
+
+    /// EFA RapidJSON liefert Koordinatenarrays als `[Breite, Länge]`, während
+    /// Koordinaten-Requestparameter dem Schema `x:y` (Länge:Breite) folgen.
+    /// Manche EFA-Installationen weichen davon ab. Die Plausibilitätswertung
+    /// verhindert deshalb auch bei einem anderen Backend vertauschte Marker.
+    static func normalized(
+        first rawFirst: Double,
+        second rawSecond: Double,
+        preferFirstAsLatitude: Bool
+    ) -> TransitCoordinate? {
+        let first = scaledCoordinate(rawFirst)
+        let second = scaledCoordinate(rawSecond)
+        let firstAsLatitude = TransitCoordinate(latitude: first, longitude: second)
+        let secondAsLatitude = TransitCoordinate(latitude: second, longitude: first)
+
+        let firstScore = plausibilityScore(firstAsLatitude)
+        let secondScore = plausibilityScore(secondAsLatitude)
+        if firstScore == secondScore {
+            let preferred = preferFirstAsLatitude ? firstAsLatitude : secondAsLatitude
+            return preferred.isValid ? preferred : nil
+        }
+        let best = firstScore > secondScore ? firstAsLatitude : secondAsLatitude
+        return best.isValid ? best : nil
+    }
+
+    private static func scaledCoordinate(_ value: Double) -> Double {
+        guard abs(value) > 180 else { return value }
+        for divisor in [1_000_000.0, 100_000.0, 10_000.0] {
+            let candidate = value / divisor
+            if abs(candidate) <= 180 { return candidate }
+        }
+        return value
+    }
+
+    private static func plausibilityScore(_ coordinate: TransitCoordinate) -> Int {
+        guard coordinate.isValid else { return -1 }
+        var score = 0
+        if (34...72).contains(coordinate.latitude), (-15...35).contains(coordinate.longitude) { score += 1 }
+        if (47...56).contains(coordinate.latitude), (4...17).contains(coordinate.longitude) { score += 2 }
+        if (50...53).contains(coordinate.latitude), (5.5...10).contains(coordinate.longitude) { score += 4 }
+        return score
+    }
 }
 
 enum TransitMode: String, Codable, CaseIterable, Hashable, Sendable {
@@ -44,6 +86,13 @@ enum TransitMode: String, Codable, CaseIterable, Hashable, Sendable {
         case .ferry: "ferry.fill"
         case .taxi: "car.side.fill"
         case .unknown: "arrow.trianglehead.branch"
+        }
+    }
+
+    var usesRailwayPlatform: Bool {
+        switch self {
+        case .train, .regionalTrain, .sBahn: true
+        default: false
         }
     }
 }
@@ -86,6 +135,18 @@ struct TransitStop: Identifiable, Codable, Hashable, Sendable {
         }
         return String(format: "%.1f km", distanceMeters / 1_000)
     }
+
+    var normalizedCoordinateOrder: TransitStop {
+        guard let coordinate,
+              let normalized = TransitCoordinate.normalized(
+                first: coordinate.latitude,
+                second: coordinate.longitude,
+                preferFirstAsLatitude: true
+              ) else { return self }
+        var copy = self
+        copy.coordinate = normalized
+        return copy
+    }
 }
 
 struct JourneyStop: Identifiable, Codable, Hashable, Sendable {
@@ -101,6 +162,19 @@ struct JourneyStop: Identifiable, Codable, Hashable, Sendable {
 
     var effectiveTime: Date? {
         estimatedArrival ?? plannedArrival ?? estimatedDeparture ?? plannedDeparture
+    }
+
+    var plannedTime: Date? {
+        plannedArrival ?? plannedDeparture
+    }
+
+    var estimatedTime: Date? {
+        estimatedArrival ?? estimatedDeparture
+    }
+
+    var delayMinutes: Int? {
+        guard let plannedTime, let estimatedTime else { return nil }
+        return Int((estimatedTime.timeIntervalSince(plannedTime) / 60).rounded())
     }
 }
 
@@ -127,6 +201,12 @@ struct Departure: Identifiable, Codable, Hashable, Sendable {
     var isCancelled: Bool
     var route: [JourneyStop]
     var messages: [ServiceMessage]
+    var serviceLineID: String? = nil
+    var serviceStopID: String? = nil
+    var tripCode: String? = nil
+    var origin: String? = nil
+    var trainNumber: String? = nil
+    var occupancy: String? = nil
 
     var effectiveTime: Date { estimatedTime ?? plannedTime }
     var delaySeconds: TimeInterval { effectiveTime.timeIntervalSince(plannedTime) }
@@ -142,8 +222,36 @@ struct Departure: Identifiable, Codable, Hashable, Sendable {
     }
 
     var platformText: String? {
-        guard let platform, !platform.isEmpty else { return nil }
-        return platform.rangeOfCharacter(from: .decimalDigits) == nil ? platform : "Gleis \(platform)"
+        formattedPlatform(platform)
+    }
+
+    var plannedPlatformText: String? {
+        formattedPlatform(plannedPlatform)
+    }
+
+    var hasPlatformChange: Bool {
+        guard let current = normalizedPlatformValue(platform),
+              let planned = normalizedPlatformValue(plannedPlatform) else { return false }
+        return current.localizedCaseInsensitiveCompare(planned) != .orderedSame
+    }
+
+    var timingDetailText: String {
+        if isCancelled { return "Diese Fahrt fällt aus" }
+        if isRealtime, effectiveTime != plannedTime {
+            return "Plan \(plannedTime.abfahrtClock) · Live \(effectiveTime.abfahrtClock)"
+        }
+        return isRealtime ? "Live bestätigt · \(effectiveTime.abfahrtClock)" : "Fahrplan · \(plannedTime.abfahrtClock)"
+    }
+
+    var occupancyText: String? {
+        guard let occupancy else { return nil }
+        switch occupancy.uppercased() {
+        case "LOW", "MANY_SEATS", "EMPTY": return "Viele Plätze"
+        case "MEDIUM", "FEW_SEATS": return "Wenige Plätze"
+        case "HIGH", "STANDING_ONLY": return "Hohe Auslastung"
+        case "FULL", "NOT_ACCEPTING_PASSENGERS": return "Voll"
+        default: return occupancy.replacingOccurrences(of: "_", with: " ").capitalized
+        }
     }
 
     var shareText: String {
@@ -151,6 +259,31 @@ struct Departure: Identifiable, Codable, Hashable, Sendable {
         formatter.locale = Locale(identifier: "de_DE")
         formatter.dateFormat = "HH:mm"
         return "\(line) Richtung \(destination) · \(formatter.string(from: effectiveTime)) Uhr ab \(stop.displayName) · \(statusText)"
+    }
+
+    private func formattedPlatform(_ value: String?) -> String? {
+        guard let normalized = normalizedPlatformValue(value) else { return nil }
+        let lower = normalized.lowercased()
+        if lower.hasPrefix("gleis") || lower.hasPrefix("steig") || lower.hasPrefix("bussteig") {
+            return normalized
+        }
+        return "\(mode.usesRailwayPlatform ? "Gleis" : "Steig") \(normalized)"
+    }
+
+    private func normalizedPlatformValue(_ value: String?) -> String? {
+        guard var value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        if value.lowercased().hasPrefix("gl.") {
+            value = String(value.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        return value
+    }
+}
+
+private extension Date {
+    var abfahrtClock: String {
+        formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
     }
 }
 
@@ -200,4 +333,3 @@ enum AppTab: String, Codable, Hashable, Sendable {
     case favorites
     case settings
 }
-

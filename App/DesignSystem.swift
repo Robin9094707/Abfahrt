@@ -106,14 +106,16 @@ struct DepartureCountdown: View {
     let date: Date
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 20)) { context in
+        TimelineView(.periodic(from: .now, by: 10)) { context in
             let seconds = date.timeIntervalSince(context.date)
-            if seconds <= 30 {
+            if seconds < -30 {
+                Text("vor \(max(1, Int(ceil(abs(seconds) / 60)))) Min")
+            } else if seconds <= 30 {
                 Text("jetzt")
             } else if seconds < 60 * 60 {
-                Text("\(max(1, Int(ceil(seconds / 60)))) Min")
+                Text("in \(max(1, Int(ceil(seconds / 60)))) Min")
             } else {
-                Text(date, format: .dateTime.hour().minute())
+                Text("um \(date, format: .dateTime.hour().minute())")
             }
         }
         .monospacedDigit()
