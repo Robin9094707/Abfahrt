@@ -45,7 +45,7 @@ final class EFAParserTests: XCTestCase {
 
         let route = try EFAParser.journeyStops(from: data)
         XCTAssertEqual(route.count, 2)
-        XCTAssertEqual(route[0].name, "Duisburg Rahm BF")
+        XCTAssertEqual(route[0].name, "Duisburg · Rahm BF")
         XCTAssertEqual(route[0].platform, "1")
         XCTAssertEqual(try XCTUnwrap(route[0].coordinate).latitude, 51.346786, accuracy: 0.000_001)
         XCTAssertEqual(route[1].name, "Düsseldorf · Angermund S")
