@@ -521,6 +521,19 @@ struct AppSettings: Codable, Hashable, Sendable {
     var detectPlatform = true
     var hapticsEnabled = true
     var hasOnboarded = false
+    // Navigation
+    /// Gesprochene Anweisungen beim Laufen (optional).
+    var voiceWalking = false
+    /// Gesprochene Anweisungen nur über Kopfhörer/AirPods.
+    var voiceOnlyWithHeadphones = true
+    /// Ausstieg, Umstieg und Störungen über AirPods ansagen.
+    var headphoneAnnouncements = true
+    /// AlarmKit-Wecker bei Ausfall oder geplatztem Anschluss.
+    var disruptionAlarm = true
+    /// Hinweis kurz vor dem Ausstieg.
+    var navigationExitAlert = true
+    /// Ausstiegshinweis als AlarmKit-Wecker statt als Mitteilung.
+    var navigationExitAlarm = false
 
     static let standard = AppSettings()
 
@@ -540,6 +553,12 @@ struct AppSettings: Codable, Hashable, Sendable {
         gpsTracking = try c.decodeIfPresent(Bool.self, forKey: .gpsTracking) ?? d.gpsTracking
         detectPlatform = try c.decodeIfPresent(Bool.self, forKey: .detectPlatform) ?? d.detectPlatform
         hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? d.hapticsEnabled
+        voiceWalking = try c.decodeIfPresent(Bool.self, forKey: .voiceWalking) ?? d.voiceWalking
+        voiceOnlyWithHeadphones = try c.decodeIfPresent(Bool.self, forKey: .voiceOnlyWithHeadphones) ?? d.voiceOnlyWithHeadphones
+        headphoneAnnouncements = try c.decodeIfPresent(Bool.self, forKey: .headphoneAnnouncements) ?? d.headphoneAnnouncements
+        disruptionAlarm = try c.decodeIfPresent(Bool.self, forKey: .disruptionAlarm) ?? d.disruptionAlarm
+        navigationExitAlert = try c.decodeIfPresent(Bool.self, forKey: .navigationExitAlert) ?? d.navigationExitAlert
+        navigationExitAlarm = try c.decodeIfPresent(Bool.self, forKey: .navigationExitAlarm) ?? d.navigationExitAlarm
         hasOnboarded = try c.decodeIfPresent(Bool.self, forKey: .hasOnboarded) ?? d.hasOnboarded
     }
 }

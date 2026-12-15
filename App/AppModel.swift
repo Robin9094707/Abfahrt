@@ -9,6 +9,7 @@ import WidgetKit
 enum AppTab: Hashable {
     case here
     case map
+    case route
     case mine
     case search
 }
@@ -100,6 +101,47 @@ final class AppModel {
     @ObservationIgnored var walkOrigins: [UUID: GeoPoint] = [:]
     @ObservationIgnored var lastAlarmLocationCheck = Date.distantPast
 
+    // Routenplanung
+    var planOrigin: Place = .currentLocation
+    var planDestination: Place?
+    /// `nil` = jetzt.
+    var planDate: Date?
+    var planArriveBy = false
+    var planResults: [Journey] = []
+    var planLoading = false
+    var planLoadingMore = false
+    var planError: String?
+    @ObservationIgnored var planGeneration = 0
+    var tripOptions: TripOptions
+    var savedPlaces: [SavedPlace]
+    var recentPlaces: [Place]
+
+    // Navigation
+    var navigation: NavigationSession?
+    var navState: NavState?
+    var navProblems: [NavProblem] = []
+    var navAlternatives: [Journey] = []
+    var navAlternativesLoading = false
+    var showNavigation = false
+    var showAlternatives = false
+    var walkGuide: WalkGuide?
+    @ObservationIgnored var navLegGeometry: [Int: LegGeometry] = [:]
+    @ObservationIgnored var navLastAlong: [Int: Double] = [:]
+    @ObservationIgnored var navLastRefresh = Date.distantPast
+    @ObservationIgnored var navRefreshing = false
+    @ObservationIgnored var navAnnounced: Set<String> = []
+    @ObservationIgnored var navAlerted: Set<String> = []
+    @ObservationIgnored var navOffRouteCount = 0
+    @ObservationIgnored var navLastReroute = Date.distantPast
+    @ObservationIgnored var navSmoothedDelta: TimeInterval?
+    @ObservationIgnored var navMissedLeg: Int?
+    @ObservationIgnored var navLateProblem: NavProblem?
+    @ObservationIgnored var navExitAlarm: (leg: Int, fire: Date, id: UUID?)?
+    @ObservationIgnored var navLastAnnouncedArrival: Date?
+    @ObservationIgnored var navActivitySignature = ""
+    @ObservationIgnored var navLastActivityUpdate = Date.distantPast
+    let speech = SpeechService()
+
     // Systemzustand
     private(set) var liveActivityIDs: Set<String> = []
     var toast: Toast?
@@ -118,6 +160,9 @@ final class AppModel {
         checkIn = SharedStore.checkIn
         alarms = SharedStore.alarms.filter { $0.isActive() || ($0.firedAt ?? .distantPast) > Date().addingTimeInterval(-3_600) }
         nearbyStops = SharedStore.nearbyStops
+        tripOptions = SharedStore.tripOptions
+        savedPlaces = SharedStore.savedPlaces
+        recentPlaces = SharedStore.recentPlaces
         herePhase = location.isDenied ? .denied : (location.status == .notDetermined ? .needsPermission : .locating)
 
         location.onUpdate = { [weak self] location in
@@ -133,6 +178,7 @@ final class AppModel {
         }
         if let checkIn, checkIn.isFinished { self.checkIn = nil; SharedStore.checkIn = nil }
         liveActivityIDs = LiveActivityService.activeIDs
+        restoreNavigation()
         updateBackgroundLocation()
     }
 
@@ -145,6 +191,7 @@ final class AppModel {
         Task {
             await LiveActivityService.endExpired()
             await refreshCheckIn()
+            await tickNavigation()
             liveActivityIDs = LiveActivityService.activeIDs
             await evaluateAlarms()
         }
@@ -177,6 +224,7 @@ final class AppModel {
                 guard let self, !Task.isCancelled else { return }
                 tick += 1
                 if self.checkIn != nil, tick % 2 == 0 { await self.refreshCheckIn() }
+                await self.tickNavigation()
                 await self.evaluateAlarms()
                 if tick % 30 == 0 { await self.loadMessages(force: false) }
             }
@@ -185,7 +233,7 @@ final class AppModel {
 
     /// Standort im Hintergrund nur, wenn eine Fahrt oder ein Standort-Wecker ihn braucht.
     func updateBackgroundLocation() {
-        let trip = checkIn != nil && settings.gpsTracking
+        let trip = (checkIn != nil || navigation != nil) && settings.gpsTracking
         let locationAlarms = alarms.filter { $0.isActive() && $0.usesLocation && $0.kind != .exit }
         let needed = trip || !locationAlarms.isEmpty
         location.setBackgroundTracking(needed && location.isAuthorized)
@@ -212,6 +260,7 @@ final class AppModel {
     private func handleLocation(_ location: CLLocation) {
         let point = GeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
         if checkIn != nil { handleTripLocation(location) }
+        if navigation != nil { handleNavigationLocation(location) }
         handleAlarmLocation(point)
         guard isActive else { return }
         if herePhase == .locating || herePhase == .needsPermission || herePhase == .denied { herePhase = .searching }
@@ -517,7 +566,7 @@ final class AppModel {
 
     func scheduleBackgroundRefresh() {
         let request = BGAppRefreshTaskRequest(identifier: "eu.rjuhas.abfahrt.refresh")
-        let soon = checkIn != nil || alarms.contains { $0.isActive() }
+        let soon = checkIn != nil || navigation != nil || alarms.contains { $0.isActive() }
         request.earliestBeginDate = Date(timeIntervalSinceNow: soon ? 5 * 60 : 20 * 60)
         try? BGTaskScheduler.shared.submit(request)
     }
@@ -525,6 +574,7 @@ final class AppModel {
     func performBackgroundRefresh() async {
         defer { scheduleBackgroundRefresh() }
         await refreshCheckIn()
+        if navigation != nil { await refreshNavigation(force: true) }
         for activity in LiveActivityService.activeIDs {
             if let stop = boards.values.flatMap(\.departures).first(where: { $0.id == activity })?.stop {
                 await loadBoard(for: stop)
@@ -541,6 +591,15 @@ final class AppModel {
         switch url.host {
         case "trip":
             if checkIn != nil { showTrip = true }
+        case "navigation":
+            if navigation != nil { showNavigation = true }
+        case "alternatives":
+            if navigation != nil {
+                showNavigation = true
+                Task { await searchAlternatives(automatic: false); showAlternatives = true }
+            }
+        case "route":
+            selectedTab = .route
         case "pinned", "mine":
             selectedTab = .mine
         case "stop":
@@ -560,7 +619,11 @@ final class AppModel {
     func resetAll() async {
         for alarm in alarms { cancelSystemAlarm(alarm) }
         await LiveActivityService.end()
+        await endNavigation()
         SharedStore.resetAll()
+        savedPlaces = []
+        recentPlaces = []
+        tripOptions = TripOptions()
         favoriteLines = []
         favoriteStops = []
         recentStops = []
