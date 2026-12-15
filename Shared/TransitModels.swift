@@ -1,182 +1,159 @@
 import Foundation
 
-struct TransitCoordinate: Codable, Hashable, Sendable {
-    let latitude: Double
-    let longitude: Double
+// MARK: - Geo
+
+struct GeoPoint: Codable, Hashable, Sendable {
+    var latitude: Double
+    var longitude: Double
 
     var isValid: Bool {
         (-90...90).contains(latitude) && (-180...180).contains(longitude)
+            && !(latitude == 0 && longitude == 0)
     }
 
-    /// EFA RapidJSON liefert Koordinatenarrays als `[Breite, Länge]`, während
-    /// Koordinaten-Requestparameter dem Schema `x:y` (Länge:Breite) folgen.
-    /// Manche EFA-Installationen weichen davon ab. Die Plausibilitätswertung
-    /// verhindert deshalb auch bei einem anderen Backend vertauschte Marker.
-    static func normalized(
-        first rawFirst: Double,
-        second rawSecond: Double,
-        preferFirstAsLatitude: Bool
-    ) -> TransitCoordinate? {
-        let first = scaledCoordinate(rawFirst)
-        let second = scaledCoordinate(rawSecond)
-        let firstAsLatitude = TransitCoordinate(latitude: first, longitude: second)
-        let secondAsLatitude = TransitCoordinate(latitude: second, longitude: first)
-
-        let firstScore = plausibilityScore(firstAsLatitude)
-        let secondScore = plausibilityScore(secondAsLatitude)
-        if firstScore == secondScore {
-            let preferred = preferFirstAsLatitude ? firstAsLatitude : secondAsLatitude
-            return preferred.isValid ? preferred : nil
-        }
-        let best = firstScore > secondScore ? firstAsLatitude : secondAsLatitude
-        return best.isValid ? best : nil
+    /// Entfernung in Metern (Haversine).
+    func distance(to other: GeoPoint) -> Double {
+        let earthRadius = 6_371_000.0
+        let lat1 = latitude * .pi / 180
+        let lat2 = other.latitude * .pi / 180
+        let deltaLat = (other.latitude - latitude) * .pi / 180
+        let deltaLon = (other.longitude - longitude) * .pi / 180
+        let h = sin(deltaLat / 2) * sin(deltaLat / 2)
+            + cos(lat1) * cos(lat2) * sin(deltaLon / 2) * sin(deltaLon / 2)
+        return earthRadius * 2 * atan2(sqrt(h), sqrt(1 - h))
     }
 
-    private static func scaledCoordinate(_ value: Double) -> Double {
-        guard abs(value) > 180 else { return value }
-        for divisor in [1_000_000.0, 100_000.0, 10_000.0] {
-            let candidate = value / divisor
-            if abs(candidate) <= 180 { return candidate }
-        }
-        return value
-    }
-
-    private static func plausibilityScore(_ coordinate: TransitCoordinate) -> Int {
-        guard coordinate.isValid else { return -1 }
-        var score = 0
-        if (34...72).contains(coordinate.latitude), (-15...35).contains(coordinate.longitude) { score += 1 }
-        if (47...56).contains(coordinate.latitude), (4...17).contains(coordinate.longitude) { score += 2 }
-        if (50...53).contains(coordinate.latitude), (5.5...10).contains(coordinate.longitude) { score += 4 }
-        return score
+    func interpolated(to other: GeoPoint, fraction: Double) -> GeoPoint {
+        let f = min(1, max(0, fraction))
+        return GeoPoint(
+            latitude: latitude + (other.latitude - latitude) * f,
+            longitude: longitude + (other.longitude - longitude) * f
+        )
     }
 }
 
+// MARK: - Mode
+
 enum TransitMode: String, Codable, CaseIterable, Hashable, Sendable {
-    case train
+    case longDistance
     case regionalTrain
     case sBahn
     case uBahn
     case tram
     case bus
+    case replacementBus
     case ferry
-    case taxi
-    case unknown
+    case onDemand
+    case other
 
     var title: String {
         switch self {
-        case .train: "Fernzug"
+        case .longDistance: "Fernverkehr"
         case .regionalTrain: "Regionalzug"
         case .sBahn: "S-Bahn"
         case .uBahn: "U-Bahn"
         case .tram: "Straßenbahn"
         case .bus: "Bus"
+        case .replacementBus: "Ersatzverkehr"
         case .ferry: "Fähre"
-        case .taxi: "TaxiBus"
-        case .unknown: "ÖPNV"
+        case .onDemand: "On-Demand"
+        case .other: "ÖPNV"
         }
     }
 
     var symbol: String {
         switch self {
-        case .train, .regionalTrain: "train.side.front.car"
-        case .sBahn: "s.circle.fill"
-        case .uBahn: "u.circle.fill"
+        case .longDistance: "train.side.front.car"
+        case .regionalTrain: "train.side.front.car"
+        case .sBahn: "lightrail.fill"
+        case .uBahn: "tram.tunnel.fill"
         case .tram: "tram.fill"
         case .bus: "bus.fill"
+        case .replacementBus: "bus.doubledecker.fill"
         case .ferry: "ferry.fill"
-        case .taxi: "car.side.fill"
-        case .unknown: "arrow.trianglehead.branch"
+        case .onDemand: "car.side.fill"
+        case .other: "point.topleft.down.to.point.bottomright.curvepath.fill"
         }
     }
 
-    var usesRailwayPlatform: Bool {
+    /// Bahnen halten an Gleisen, alles andere an Steigen.
+    var usesTrack: Bool {
         switch self {
-        case .train, .regionalTrain, .sBahn: true
+        case .longDistance, .regionalTrain, .sBahn: true
         default: false
         }
     }
+
+    var platformWord: String { usesTrack ? "Gleis" : "Steig" }
+
+    var sortOrder: Int {
+        TransitMode.allCases.firstIndex(of: self) ?? 99
+    }
 }
 
-struct TransitStop: Identifiable, Codable, Hashable, Sendable {
+// MARK: - Stop
+
+struct Stop: Identifiable, Codable, Hashable, Sendable {
     let id: String
     var name: String
     var locality: String?
-    var coordinate: TransitCoordinate?
-    var distanceMeters: Double?
-    var productModes: [TransitMode]
+    var coordinate: GeoPoint?
+    var distance: Double?
+    var modes: [TransitMode]
 
     init(
         id: String,
         name: String,
         locality: String? = nil,
-        coordinate: TransitCoordinate? = nil,
-        distanceMeters: Double? = nil,
-        productModes: [TransitMode] = []
+        coordinate: GeoPoint? = nil,
+        distance: Double? = nil,
+        modes: [TransitMode] = []
     ) {
         self.id = id
         self.name = name
         self.locality = locality
         self.coordinate = coordinate
-        self.distanceMeters = distanceMeters
-        self.productModes = productModes
+        self.distance = distance
+        self.modes = modes
     }
 
-    var displayName: String {
-        guard let locality, !locality.isEmpty, !name.localizedCaseInsensitiveContains(locality) else {
-            return name
-        }
-        return "\(locality) · \(name)"
+    /// „Duisburg Hbf“ bzw. „Hbf Osteingang, Duisburg“.
+    var fullName: String {
+        guard let locality, !locality.isEmpty,
+              !name.localizedCaseInsensitiveContains(locality) else { return name }
+        return "\(name), \(locality)"
     }
 
-    var shortDistance: String? {
-        guard let distanceMeters else { return nil }
-        if distanceMeters < 1_000 {
-            return "\(Int(distanceMeters.rounded())) m"
-        }
-        return String(format: "%.1f km", distanceMeters / 1_000)
+    var subtitle: String? {
+        guard let locality, !locality.isEmpty,
+              !name.localizedCaseInsensitiveContains(locality) else { return nil }
+        return locality
     }
 
-    var normalizedCoordinateOrder: TransitStop {
-        guard let coordinate,
-              let normalized = TransitCoordinate.normalized(
-                first: coordinate.latitude,
-                second: coordinate.longitude,
-                preferFirstAsLatitude: true
-              ) else { return self }
-        var copy = self
-        copy.coordinate = normalized
-        return copy
+    var distanceText: String? {
+        distance.map(Formatting.distance)
+    }
+
+    var walkingMinutes: Int? {
+        distance.map { max(1, Int(($0 / 75).rounded(.up))) }
+    }
+
+    var primaryMode: TransitMode {
+        modes.sorted { $0.sortOrder > $1.sortOrder }.first ?? .bus
     }
 }
 
-struct JourneyStop: Identifiable, Codable, Hashable, Sendable {
+// MARK: - Platform
+
+struct Platform: Codable, Hashable, Sendable {
+    /// EFA-Steig-ID, z. B. `de:05112:16078:0:2`.
     var id: String
-    var name: String
-    var coordinate: TransitCoordinate?
-    var plannedArrival: Date?
-    var estimatedArrival: Date?
-    var plannedDeparture: Date?
-    var estimatedDeparture: Date?
-    var platform: String?
-    var isCancelled: Bool
-
-    var effectiveTime: Date? {
-        estimatedArrival ?? plannedArrival ?? estimatedDeparture ?? plannedDeparture
-    }
-
-    var plannedTime: Date? {
-        plannedArrival ?? plannedDeparture
-    }
-
-    var estimatedTime: Date? {
-        estimatedArrival ?? estimatedDeparture
-    }
-
-    var delayMinutes: Int? {
-        guard let plannedTime, let estimatedTime else { return nil }
-        return Int((estimatedTime.timeIntervalSince(plannedTime) / 60).rounded())
-    }
+    /// Anzeige ohne Präfix, z. B. `2` oder `1 B-D`.
+    var label: String
+    var coordinate: GeoPoint?
 }
+
+// MARK: - Messages
 
 struct ServiceMessage: Identifiable, Codable, Hashable, Sendable {
     var id: String
@@ -185,151 +162,265 @@ struct ServiceMessage: Identifiable, Codable, Hashable, Sendable {
     var isWarning: Bool
 }
 
+// MARK: - Departure
+
 struct Departure: Identifiable, Codable, Hashable, Sendable {
     let id: String
-    var stop: TransitStop
+    var stop: Stop
+    var platform: Platform?
+    var plannedPlatformLabel: String?
     var line: String
+    var lineID: String?
     var lineName: String?
+    var directionCode: String?
     var destination: String
+    var origin: String?
     var mode: TransitMode
     var plannedTime: Date
     var estimatedTime: Date?
-    var platform: String?
-    var plannedPlatform: String?
-    var operatorName: String?
     var isRealtime: Bool
     var isCancelled: Bool
-    var route: [JourneyStop]
     var messages: [ServiceMessage]
-    var serviceLineID: String? = nil
-    var serviceStopID: String? = nil
-    var tripCode: String? = nil
-    var origin: String? = nil
-    var trainNumber: String? = nil
-    var occupancy: String? = nil
+    var tripCode: String?
+    var numericStopID: String?
+    var operatorName: String?
+    var trainName: String?
 
-    var effectiveTime: Date { estimatedTime ?? plannedTime }
-    var delaySeconds: TimeInterval { effectiveTime.timeIntervalSince(plannedTime) }
-    var delayMinutes: Int { Int((delaySeconds / 60).rounded()) }
+    var time: Date { estimatedTime ?? plannedTime }
+    var delayMinutes: Int { Int((time.timeIntervalSince(plannedTime) / 60).rounded()) }
+
+    var platformText: String? {
+        platform.map { "\(mode.platformWord) \($0.label)" }
+    }
+
+    var hasPlatformChange: Bool {
+        guard let current = platform?.label, let planned = plannedPlatformLabel,
+              !planned.isEmpty else { return false }
+        return current.localizedCaseInsensitiveCompare(planned) != .orderedSame
+    }
 
     var statusText: String {
         if isCancelled { return "Fällt aus" }
         if !isRealtime { return "Fahrplan" }
-        if delayMinutes > 0 { return "+\(delayMinutes) Min"
-        }
-        if delayMinutes < 0 { return "\(delayMinutes) Min" }
-        return "Pünktlich"
+        if delayMinutes > 0 { return "+\(delayMinutes)" }
+        if delayMinutes < 0 { return "\(delayMinutes)" }
+        return "pünktlich"
     }
 
-    var platformText: String? {
-        formattedPlatform(platform)
-    }
-
-    var plannedPlatformText: String? {
-        formattedPlatform(plannedPlatform)
-    }
-
-    var hasPlatformChange: Bool {
-        guard let current = normalizedPlatformValue(platform),
-              let planned = normalizedPlatformValue(plannedPlatform) else { return false }
-        return current.localizedCaseInsensitiveCompare(planned) != .orderedSame
-    }
-
-    var timingDetailText: String {
-        if isCancelled { return "Diese Fahrt fällt aus" }
-        if isRealtime, effectiveTime != plannedTime {
-            return "Plan \(plannedTime.abfahrtClock) · Live \(effectiveTime.abfahrtClock)"
-        }
-        return isRealtime ? "Live bestätigt · \(effectiveTime.abfahrtClock)" : "Fahrplan · \(plannedTime.abfahrtClock)"
-    }
-
-    var occupancyText: String? {
-        guard let occupancy else { return nil }
-        switch occupancy.uppercased() {
-        case "LOW", "MANY_SEATS", "EMPTY": return "Viele Plätze"
-        case "MEDIUM", "FEW_SEATS": return "Wenige Plätze"
-        case "HIGH", "STANDING_ONLY": return "Hohe Auslastung"
-        case "FULL", "NOT_ACCEPTING_PASSENGERS": return "Voll"
-        default: return occupancy.replacingOccurrences(of: "_", with: " ").capitalized
-        }
-    }
+    var canonicalLine: String { Departure.canonical(line) }
 
     var shareText: String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "de_DE")
-        formatter.dateFormat = "HH:mm"
-        return "\(line) Richtung \(destination) · \(formatter.string(from: effectiveTime)) Uhr ab \(stop.displayName) · \(statusText)"
+        var parts = ["\(line) → \(destination)", "ab \(stop.fullName)", "\(Formatting.clock(time)) Uhr"]
+        if let platformText { parts.append(platformText) }
+        if isCancelled { parts.append("fällt aus") } else if delayMinutes > 0 { parts.append("+\(delayMinutes) Min") }
+        return parts.joined(separator: " · ")
     }
 
-    private func formattedPlatform(_ value: String?) -> String? {
-        guard let normalized = normalizedPlatformValue(value) else { return nil }
-        let lower = normalized.lowercased()
-        if lower.hasPrefix("gleis") || lower.hasPrefix("steig") || lower.hasPrefix("bussteig") {
-            return normalized
-        }
-        return "\(mode.usesRailwayPlatform ? "Gleis" : "Steig") \(normalized)"
-    }
-
-    private func normalizedPlatformValue(_ value: String?) -> String? {
-        guard var value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
-            return nil
-        }
-        if value.lowercased().hasPrefix("gl.") {
-            value = String(value.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-        }
-        return value
+    static func canonical(_ line: String) -> String {
+        line.filter { !$0.isWhitespace && $0 != "-" }.lowercased()
     }
 }
 
-private extension Date {
-    var abfahrtClock: String {
-        formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-    }
-}
+// MARK: - Journey
 
-struct TransitLine: Identifiable, Codable, Hashable, Sendable {
-    let id: String
-    var number: String
+struct JourneyStop: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var stopID: String
     var name: String
-    var destination: String?
-    var mode: TransitMode
-    var operatorName: String?
+    var locality: String?
+    var coordinate: GeoPoint?
+    var platformLabel: String?
+    var plannedArrival: Date?
+    var estimatedArrival: Date?
+    var plannedDeparture: Date?
+    var estimatedDeparture: Date?
+    var isCancelled: Bool
+
+    var arrival: Date? { estimatedArrival ?? plannedArrival ?? departure }
+    var departure: Date? { estimatedDeparture ?? plannedDeparture ?? estimatedArrival ?? plannedArrival }
+    var planned: Date? { plannedArrival ?? plannedDeparture }
+
+    var delayMinutes: Int? {
+        guard let planned, let actual = estimatedArrival ?? estimatedDeparture else { return nil }
+        return Int((actual.timeIntervalSince(planned) / 60).rounded())
+    }
+
+    var fullName: String {
+        guard let locality, !locality.isEmpty,
+              !name.localizedCaseInsensitiveContains(locality) else { return name }
+        return "\(name), \(locality)"
+    }
 }
 
-struct WidgetBoardSnapshot: Codable, Hashable, Sendable {
-    var stop: TransitStop
-    var departures: [Departure]
-    var updatedAt: Date
-    var sourceLabel: String
+/// Position eines Fahrzeugs auf seiner Route – rein aus den Fahrplan-/Echtzeitzeiten berechnet.
+struct TripProgress: Hashable, Sendable {
+    /// Index des zuletzt erreichten Halts (−1 = noch nicht abgefahren).
+    var lastPassedIndex: Int
+    /// Anteil zwischen `lastPassedIndex` und dem nächsten Halt.
+    var segmentFraction: Double
+    var vehiclePosition: GeoPoint?
+    var nextIndex: Int? {
+        lastPassedIndex + 1 < count ? lastPassedIndex + 1 : nil
+    }
+    var count: Int
+
+    static func compute(route: [JourneyStop], at now: Date = .now) -> TripProgress {
+        guard !route.isEmpty else {
+            return TripProgress(lastPassedIndex: -1, segmentFraction: 0, vehiclePosition: nil, count: 0)
+        }
+        var last = -1
+        for (index, stop) in route.enumerated() {
+            if let time = stop.departure ?? stop.arrival, time <= now { last = index }
+        }
+        var fraction = 0.0
+        var position: GeoPoint?
+        if last >= 0, last + 1 < route.count,
+           let leave = route[last].departure,
+           let arrive = route[last + 1].arrival, arrive > leave {
+            fraction = min(1, max(0, now.timeIntervalSince(leave) / arrive.timeIntervalSince(leave)))
+            if let a = route[last].coordinate, let b = route[last + 1].coordinate {
+                position = a.interpolated(to: b, fraction: fraction)
+            }
+        } else if last >= 0 {
+            position = route[min(last, route.count - 1)].coordinate
+        } else {
+            position = route.first?.coordinate
+        }
+        return TripProgress(lastPassedIndex: last, segmentFraction: fraction, vehiclePosition: position, count: route.count)
+    }
+
+    /// Fortschritt zwischen zwei Halt-Indizes (0…1).
+    func overall(from start: Int, to end: Int) -> Double {
+        guard end > start else { return 0 }
+        let value = (Double(lastPassedIndex - start) + segmentFraction) / Double(end - start)
+        return min(1, max(0, value))
+    }
 }
+
+// MARK: - Favorites
+
+/// Eine angepinnte Linie in genau einer Richtung an einer Haltestelle.
+struct FavoriteLine: Identifiable, Codable, Hashable, Sendable {
+    var id: String { "\(stop.id)|\(Departure.canonical(line))|\(directionCode ?? destination)" }
+    var stop: Stop
+    var line: String
+    var mode: TransitMode
+    var directionCode: String?
+    var destination: String
+    var platformLabel: String?
+    var createdAt: Date
+
+    init(departure: Departure) {
+        stop = departure.stop
+        line = departure.line
+        mode = departure.mode
+        directionCode = departure.directionCode
+        destination = departure.destination
+        platformLabel = departure.platform?.label
+        createdAt = .now
+    }
+
+    func matches(_ departure: Departure) -> Bool {
+        guard departure.canonicalLine == Departure.canonical(line) else { return false }
+        if let directionCode, let other = departure.directionCode {
+            return directionCode == other
+        }
+        return departure.destination.localizedCaseInsensitiveCompare(destination) == .orderedSame
+    }
+}
+
+// MARK: - Check-in
+
+struct CheckIn: Codable, Hashable, Sendable {
+    var departure: Departure
+    var route: [JourneyStop]
+    var exitStopID: String?
+    var exitAlarmID: UUID?
+    var checkedInAt: Date
+
+    /// Index des Einstiegshalts innerhalb der Route.
+    var boardingIndex: Int {
+        route.firstIndex(where: { $0.stopID == departure.stop.id })
+            ?? route.firstIndex(where: {
+                $0.name.localizedCaseInsensitiveContains(departure.stop.name)
+                    || departure.stop.name.localizedCaseInsensitiveContains($0.name)
+            })
+            ?? 0
+    }
+
+    var exitIndex: Int? {
+        guard let exitStopID else { return nil }
+        return route.firstIndex(where: { $0.id == exitStopID })
+    }
+
+    var targetIndex: Int { exitIndex ?? max(0, route.count - 1) }
+    var targetStop: JourneyStop? { route.indices.contains(targetIndex) ? route[targetIndex] : nil }
+
+    var arrivalTime: Date? { targetStop?.arrival }
+
+    var isFinished: Bool {
+        if let arrivalTime { return arrivalTime < Date().addingTimeInterval(-10 * 60) }
+        return departure.time < Date().addingTimeInterval(-3 * 60 * 60)
+    }
+}
+
+// MARK: - Reminders
 
 struct DepartureReminder: Identifiable, Codable, Hashable, Sendable {
     let id: UUID
     var departureID: String
-    var line: String
-    var destination: String
-    var stopName: String
+    var title: String
     var fireDate: Date
-    var departureDate: Date
-    var createdAt: Date
+    var eventDate: Date
 }
 
+// MARK: - Widget
+
+struct BoardSnapshot: Codable, Hashable, Sendable {
+    var stop: Stop
+    var departures: [Departure]
+    var updatedAt: Date
+}
+
+// MARK: - Settings
+
 struct AppSettings: Codable, Hashable, Sendable {
-    var apiBaseURL = "https://openservice-test.vrr.de/openservice"
-    var nearbyRadius = 750.0
-    var refreshInterval = 30
-    var defaultReminderLeadMinutes = 5
-    var maxDepartures = 40
+    var searchRadius: Double = 1_000
+    var refreshSeconds: Int = 30
+    var reminderLeadMinutes: Int = 3
+    var exitAlertMinutes: Int = 2
+    var detectPlatform = true
     var hapticsEnabled = true
-    var showMapByDefault = false
-    var hasCompletedOnboarding = false
+    var hasOnboarded = false
 
     static let standard = AppSettings()
 }
 
-enum AppTab: String, Codable, Hashable, Sendable {
-    case nearby
-    case search
-    case favorites
-    case settings
+// MARK: - Formatting
+
+enum Formatting {
+    static func clock(_ date: Date) -> String {
+        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+    }
+
+    static func distance(_ meters: Double) -> String {
+        if meters < 1_000 { return "\(Int((meters / 10).rounded()) * 10) m" }
+        return String(format: "%.1f km", meters / 1_000).replacingOccurrences(of: ".", with: ",")
+    }
+
+    /// Minuten bis `date`, mindestens 0.
+    static func minutes(until date: Date, from now: Date = .now) -> Int {
+        let seconds = date.timeIntervalSince(now)
+        return seconds <= 30 ? 0 : Int((seconds / 60).rounded(.up))
+    }
+
+    /// Kompakter Countdown: „jetzt“, „4 Min“, „12:40“.
+    static func countdown(_ date: Date, from now: Date = .now) -> String {
+        let seconds = date.timeIntervalSince(now)
+        if seconds < -60 { return "weg" }
+        if seconds <= 30 { return "jetzt" }
+        let minutes = Int((seconds / 60).rounded(.up))
+        if minutes >= 60 { return clock(date) }
+        return "\(minutes) Min"
+    }
 }

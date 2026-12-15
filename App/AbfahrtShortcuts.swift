@@ -1,47 +1,45 @@
 import AppIntents
 import Foundation
 
-struct OpenNearbyDeparturesIntent: AppIntent {
-    static var title: LocalizedStringResource = "Abfahrten in der Nähe öffnen"
-    static var description = IntentDescription("Öffnet Abfahrt mit den Live-Abfahrten in deiner Nähe.")
+struct OpenHereIntent: AppIntent {
+    static var title: LocalizedStringResource = "Was fährt hier?"
+    static var description = IntentDescription("Öffnet Abfahrt mit den Abfahrten an der Haltestelle, an der du stehst.")
     static var openAppWhenRun = true
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        .result(dialog: "Abfahrt wird geöffnet.")
+    func perform() async throws -> some IntentResult {
+        .result()
     }
 }
 
-struct OpenFavoriteDeparturesIntent: AppIntent {
-    static var title: LocalizedStringResource = "Meine Abfahrten öffnen"
-    static var description = IntentDescription("Öffnet deine angeheftete Favoriten-Haltestelle in Abfahrt.")
+struct OpenPinnedIntent: AppIntent {
+    static var title: LocalizedStringResource = "Meine Linien öffnen"
+    static var description = IntentDescription("Öffnet deine angepinnten Linien.")
     static var openAppWhenRun = true
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let name = SharedStore.loadWidgetSnapshot()?.stop.displayName ?? "deine Favoriten"
-        return .result(dialog: IntentDialog(stringLiteral: "Abfahrt öffnet \(name)."))
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        .result()
     }
 }
 
 struct AbfahrtShortcutsProvider: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: OpenNearbyDeparturesIntent(),
+            intent: OpenHereIntent(),
             phrases: [
-                "Zeige Abfahrten mit \(.applicationName)",
-                "Was fährt in der Nähe mit \(.applicationName)"
+                "Was fährt hier mit \(.applicationName)",
+                "Zeige Abfahrten mit \(.applicationName)"
             ],
-            shortTitle: "Abfahrten in der Nähe",
+            shortTitle: "Was fährt hier?",
             systemImageName: "location.fill"
         )
         AppShortcut(
-            intent: OpenFavoriteDeparturesIntent(),
+            intent: OpenPinnedIntent(),
             phrases: [
-                "Öffne meine Abfahrten in \(.applicationName)",
-                "Zeige meinen Abfahrtsmonitor mit \(.applicationName)"
+                "Öffne meine Linien in \(.applicationName)"
             ],
-            shortTitle: "Meine Abfahrten",
-            systemImageName: "star.fill"
+            shortTitle: "Meine Linien",
+            systemImageName: "pin.fill"
         )
     }
 }
-

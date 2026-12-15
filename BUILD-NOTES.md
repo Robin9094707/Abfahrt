@@ -26,11 +26,11 @@ Die Extension wird durch XcodeGen als eingebettete, nicht signierte Dependency d
 
 ## App Group
 
-`group.eu.rjuhas.abfahrt` teilt Favoriten, Widget-Snapshots und Einstellungen. Jedes App-Intent-Widget enthält zusätzlich seine eigene Haltestellen- und Linienauswahl. Der spätere Signierer muss für Favoriten-/Cache-Sharing eine passende App-Group-Berechtigung bereitstellen.
+`group.eu.rjuhas.abfahrt` teilt angepinnte Linien, Favoriten, die aktuelle Fahrt, Widget-Snapshots und Einstellungen (Schlüssel `v3.*`, keine Migration älterer Daten). Jedes App-Intent-Widget enthält zusätzlich seine eigene Haltestellen- und Linienauswahl. Der spätere Signierer muss für Favoriten-/Cache-Sharing eine passende App-Group-Berechtigung bereitstellen.
 
 ## Tests
 
-Der Workflow startet einen verfügbaren iPhone-Simulator und führt `AbfahrtTests` aus, bevor der Release-Gerätebuild beginnt. Abgesichert sind insbesondere die RapidJSON-Reihenfolge `[Breitengrad, Längengrad]`, Rahm als reale VRR-Koordinate, Plattform-Properties, Verspätungs-Fallback und TripStopTimes-Haltefolgen.
+Der Workflow startet einen verfügbaren iPhone-Simulator und führt `AbfahrtTests` aus, bevor der Release-Gerätebuild beginnt. Abgesichert sind Umkreis- und Suchergebnisse, Steig-Koordinaten, Fahrtrichtung (H/R) aus der Linien-ID, Verspätung, Ausfall, Gleiswechsel, Verkehrsmittel-Erkennung, TripStopTimes-Haltefolgen, Richtungs-Favoriten und die Fahrzeugpositions-Schätzung.
 
 ## Build-Fehler
 

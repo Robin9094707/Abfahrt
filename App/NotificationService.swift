@@ -19,9 +19,8 @@ enum NotificationService {
     static func scheduleFallback(for reminder: DepartureReminder) async {
         guard reminder.fireDate > .now else { return }
         let content = UNMutableNotificationContent()
-        content.title = "\(reminder.line) fährt bald"
-        content.subtitle = reminder.stopName
-        content.body = "Richtung \(reminder.destination)"
+        content.title = reminder.title
+        content.body = "Um \(Formatting.clock(reminder.eventDate)) Uhr"
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.userInfo = ["departureID": reminder.departureID]

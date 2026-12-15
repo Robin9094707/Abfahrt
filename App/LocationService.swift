@@ -2,114 +2,80 @@ import CoreLocation
 import Foundation
 import Observation
 
-enum LocationServiceError: LocalizedError {
-    case denied
-    case restricted
-    case unavailable
-    case requestInProgress
-
-    var errorDescription: String? {
-        switch self {
-        case .denied: "Der Standortzugriff ist ausgeschaltet. Du kannst ihn in den iOS-Einstellungen für Abfahrt erlauben."
-        case .restricted: "Der Standortzugriff ist auf diesem Gerät eingeschränkt."
-        case .unavailable: "Dein Standort konnte gerade nicht bestimmt werden."
-        case .requestInProgress: "Die Standortbestimmung läuft bereits."
-        }
-    }
-}
-
+/// Laufende Standortbestimmung, solange die App sichtbar ist.
 @MainActor
 @Observable
 final class LocationService: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private var continuation: CheckedContinuation<CLLocation, Error>?
 
-    private(set) var authorizationStatus: CLAuthorizationStatus
-    private(set) var lastLocation: CLLocation?
-    private(set) var isLocating = false
-    private(set) var lastError: String?
+    private(set) var status: CLAuthorizationStatus
+    private(set) var current: CLLocation?
+    private(set) var isRunning = false
+
+    var onUpdate: ((CLLocation) -> Void)?
+    var onAuthorizationChange: ((CLAuthorizationStatus) -> Void)?
 
     override init() {
-        authorizationStatus = manager.authorizationStatus
+        status = manager.authorizationStatus
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
-        manager.distanceFilter = 50
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 8
+        manager.activityType = .otherNavigation
     }
 
-    func locate() async throws -> CLLocation {
-        if let lastLocation, abs(lastLocation.timestamp.timeIntervalSinceNow) < 120 {
-            return lastLocation
-        }
-        guard continuation == nil else { throw LocationServiceError.requestInProgress }
-        isLocating = true
-        lastError = nil
+    var isAuthorized: Bool {
+        status == .authorizedWhenInUse || status == .authorizedAlways
+    }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            switch manager.authorizationStatus {
-            case .notDetermined:
-                manager.requestWhenInUseAuthorization()
-            case .authorizedAlways, .authorizedWhenInUse:
-                manager.requestLocation()
-            case .denied:
-                finish(.failure(LocationServiceError.denied))
-            case .restricted:
-                finish(.failure(LocationServiceError.restricted))
-            @unknown default:
-                finish(.failure(LocationServiceError.unavailable))
-            }
-        }
+    var isDenied: Bool {
+        status == .denied || status == .restricted
+    }
+
+    var point: GeoPoint? {
+        current.map { GeoPoint(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) }
     }
 
     func requestPermission() {
         manager.requestWhenInUseAuthorization()
     }
 
-    func invalidateCache() {
-        lastLocation = nil
-        lastError = nil
-    }
-
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        authorizationStatus = manager.authorizationStatus
+    func start() {
         switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse:
-            if continuation != nil { manager.requestLocation() }
-        case .denied:
-            if continuation != nil { finish(.failure(LocationServiceError.denied)) }
-        case .restricted:
-            if continuation != nil { finish(.failure(LocationServiceError.restricted)) }
+            guard !isRunning else { return }
+            isRunning = true
+            manager.startUpdatingLocation()
         default:
             break
         }
     }
 
+    func stop() {
+        isRunning = false
+        manager.stopUpdatingLocation()
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        status = manager.authorizationStatus
+        onAuthorizationChange?(status)
+        if isAuthorized { start() }
+    }
+
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let location = locations
-            .filter({ $0.horizontalAccuracy >= 0 })
-            .min(by: { $0.horizontalAccuracy < $1.horizontalAccuracy }) else {
-            finish(.failure(LocationServiceError.unavailable))
+        guard let location = locations.last(where: { $0.horizontalAccuracy >= 0 }) else { return }
+        // Grobe Ausreißer ignorieren, wenn bereits ein guter Fix existiert.
+        if let current, current.horizontalAccuracy < 30, location.horizontalAccuracy > 150,
+           abs(current.timestamp.timeIntervalSince(location.timestamp)) < 30 {
             return
         }
-        lastLocation = location
-        finish(.success(location))
+        current = location
+        onUpdate?(location)
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        lastError = error.localizedDescription
-        finish(.failure(error))
-    }
-
-    private func finish(_ result: Result<CLLocation, Error>) {
-        guard let continuation else { return }
-        self.continuation = nil
-        isLocating = false
-        switch result {
-        case .success(let location): continuation.resume(returning: location)
-        case .failure(let error):
-            lastError = error.localizedDescription
-            continuation.resume(throwing: error)
-        }
+        DebugLogger.shared.log("Location error: \(error.localizedDescription)")
     }
 }

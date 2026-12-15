@@ -5,85 +5,52 @@ import Foundation
 import SwiftUI
 
 struct DepartureAlarmMetadata: AlarmMetadata {
-    var reminderID: String
     var line: String
-    var destination: String
-    var stopName: String
-    var departureDate: Date
+    var title: String
+    var subtitle: String
+    var eventDate: Date
     var mode: TransitMode
 }
 
 enum DepartureAlarmFactory {
-    static func attributes(
-        reminderID: UUID,
-        departure: Departure
-    ) -> AlarmAttributes<DepartureAlarmMetadata> {
-        let snoozeButton = AlarmButton(
-            text: "5 Minuten",
-            textColor: departure.mode.tintColor,
-            systemImageName: "clock.arrow.circlepath"
-        )
-        let alert = AlarmPresentation.Alert(
-            title: LocalizedStringResource(stringLiteral: "\(departure.line) fährt gleich"),
-            secondaryButton: snoozeButton,
-            secondaryButtonBehavior: .countdown
-        )
-        let pauseButton = AlarmButton(
-            text: "Pausieren",
-            textColor: departure.mode.tintColor,
-            systemImageName: "pause.fill"
-        )
-        let countdown = AlarmPresentation.Countdown(
-            title: LocalizedStringResource(stringLiteral: "\(departure.line) · \(departure.destination)"),
-            pauseButton: pauseButton
-        )
-        let resumeButton = AlarmButton(
-            text: "Fortsetzen",
-            textColor: departure.mode.tintColor,
-            systemImageName: "play.fill"
-        )
-        let paused = AlarmPresentation.Paused(
-            title: "Abfahrtserinnerung pausiert",
-            resumeButton: resumeButton
-        )
-        let metadata = DepartureAlarmMetadata(
-            reminderID: reminderID.uuidString,
-            line: departure.line,
-            destination: departure.destination,
-            stopName: departure.stop.displayName,
-            departureDate: departure.effectiveTime,
-            mode: departure.mode
-        )
-        return AlarmAttributes(
-            presentation: AlarmPresentation(alert: alert, countdown: countdown, paused: paused),
-            metadata: metadata,
-            tintColor: departure.mode.tintColor
-        )
-    }
-
     static func configuration(
-        reminderID: UUID,
-        departure: Departure,
+        id: UUID,
+        metadata: DepartureAlarmMetadata,
+        alertTitle: String,
         secondsUntilAlert: TimeInterval
     ) -> AlarmManager.AlarmConfiguration<DepartureAlarmMetadata> {
-        let durations = Alarm.CountdownDuration(
-            preAlert: max(1, secondsUntilAlert),
-            postAlert: 5 * 60
+        let tint = metadata.mode.tint
+        let alert = AlarmPresentation.Alert(
+            title: LocalizedStringResource(stringLiteral: alertTitle),
+            secondaryButton: AlarmButton(text: "1 Min", textColor: tint, systemImageName: "clock.arrow.circlepath"),
+            secondaryButtonBehavior: .countdown
         )
-        let sound: AlertConfiguration.AlertSound = .default
+        let countdown = AlarmPresentation.Countdown(
+            title: LocalizedStringResource(stringLiteral: metadata.title),
+            pauseButton: AlarmButton(text: "Pause", textColor: tint, systemImageName: "pause.fill")
+        )
+        let paused = AlarmPresentation.Paused(
+            title: "Erinnerung pausiert",
+            resumeButton: AlarmButton(text: "Weiter", textColor: tint, systemImageName: "play.fill")
+        )
+        let attributes = AlarmAttributes(
+            presentation: AlarmPresentation(alert: alert, countdown: countdown, paused: paused),
+            metadata: metadata,
+            tintColor: tint
+        )
         return AlarmManager.AlarmConfiguration(
-            countdownDuration: durations,
+            countdownDuration: Alarm.CountdownDuration(preAlert: max(1, secondsUntilAlert), postAlert: 60),
             schedule: nil,
-            attributes: attributes(reminderID: reminderID, departure: departure),
-            stopIntent: StopDepartureAlarmIntent(alarmID: reminderID.uuidString),
+            attributes: attributes,
+            stopIntent: StopDepartureAlarmIntent(alarmID: id.uuidString),
             secondaryIntent: nil,
-            sound: sound
+            sound: .default
         )
     }
 }
 
 struct PauseDepartureAlarmIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Abfahrtserinnerung pausieren"
+    static var title: LocalizedStringResource = "Erinnerung pausieren"
     @Parameter(title: "Alarm-ID") var alarmID: String
     init(alarmID: String) { self.alarmID = alarmID }
     init() { alarmID = "" }
@@ -95,7 +62,7 @@ struct PauseDepartureAlarmIntent: LiveActivityIntent {
 }
 
 struct ResumeDepartureAlarmIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Abfahrtserinnerung fortsetzen"
+    static var title: LocalizedStringResource = "Erinnerung fortsetzen"
     @Parameter(title: "Alarm-ID") var alarmID: String
     init(alarmID: String) { self.alarmID = alarmID }
     init() { alarmID = "" }
@@ -107,7 +74,7 @@ struct ResumeDepartureAlarmIntent: LiveActivityIntent {
 }
 
 struct StopDepartureAlarmIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Abfahrtserinnerung beenden"
+    static var title: LocalizedStringResource = "Erinnerung beenden"
     @Parameter(title: "Alarm-ID") var alarmID: String
     init(alarmID: String) { self.alarmID = alarmID }
     init() { alarmID = "" }
@@ -115,21 +82,5 @@ struct StopDepartureAlarmIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         if let id = UUID(uuidString: alarmID) { try? AlarmManager.shared.stop(id: id) }
         return .result()
-    }
-}
-
-extension TransitMode {
-    var tintColor: Color {
-        switch self {
-        case .train: .indigo
-        case .regionalTrain: .purple
-        case .sBahn: .green
-        case .uBahn: .blue
-        case .tram: .red
-        case .bus: .cyan
-        case .ferry: .teal
-        case .taxi: .orange
-        case .unknown: .secondary
-        }
     }
 }

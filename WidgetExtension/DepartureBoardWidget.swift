@@ -2,324 +2,218 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-struct DepartureBoardEntry: TimelineEntry {
+struct BoardEntry: TimelineEntry {
     let date: Date
-    let snapshot: WidgetBoardSnapshot?
-    let errorText: String?
-    let lineFilter: String?
+    let stop: Stop?
+    let departures: [Departure]
+    let filterTitle: String?
+    let isLive: Bool
+    let message: String?
 }
 
-struct DepartureBoardProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> DepartureBoardEntry {
-        DepartureBoardEntry(date: .now, snapshot: .preview, errorText: nil, lineFilter: nil)
+struct BoardProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> BoardEntry {
+        .preview
     }
 
-    func snapshot(
-        for configuration: DepartureWidgetConfigurationIntent,
-        in context: Context
-    ) async -> DepartureBoardEntry {
-        if context.isPreview { return placeholder(in: context) }
-        return await loadEntry(configuration: configuration)
+    func snapshot(for configuration: DepartureWidgetIntent, in context: Context) async -> BoardEntry {
+        if context.isPreview && configuration.stop == nil { return .preview }
+        return await entry(for: configuration)
     }
 
-    func timeline(
-        for configuration: DepartureWidgetConfigurationIntent,
-        in context: Context
-    ) async -> Timeline<DepartureBoardEntry> {
-        let entry = await loadEntry(configuration: configuration)
-        let next = Date().addingTimeInterval(entry.snapshot == nil ? 15 * 60 : 5 * 60)
-        return Timeline(entries: [entry], policy: .after(next))
-    }
-
-    private func loadEntry(configuration: DepartureWidgetConfigurationIntent) async -> DepartureBoardEntry {
-        let legacySnapshot = SharedStore.loadWidgetSnapshot()
-        guard let stop = configuration.stop?.transitStop ?? legacySnapshot?.stop else {
-            return DepartureBoardEntry(
-                date: .now,
-                snapshot: nil,
-                errorText: "Widget gedrückt halten, bearbeiten und Haltestelle wählen.",
-                lineFilter: configuration.line?.number
+    func timeline(for configuration: DepartureWidgetIntent, in context: Context) async -> Timeline<BoardEntry> {
+        let entry = await entry(for: configuration)
+        // Abgefahrene Busse verschwinden durch Folge-Einträge auch ohne neue Netzabfrage.
+        var entries = [entry]
+        for departure in entry.departures.prefix(4) where departure.time > .now {
+            let later = BoardEntry(
+                date: departure.time.addingTimeInterval(30),
+                stop: entry.stop,
+                departures: entry.departures.filter { $0.time > departure.time.addingTimeInterval(30) },
+                filterTitle: entry.filterTitle,
+                isLive: entry.isLive,
+                message: entry.message
             )
+            if later.date < Date().addingTimeInterval(15 * 60) { entries.append(later) }
         }
-        let cached = SharedStore.loadWidgetSnapshot(for: stop.id)
-            ?? (legacySnapshot?.stop.id == stop.id ? legacySnapshot : nil)
-        let settings = SharedStore.loadSettings()
-        do {
-            let departures = try await EFAClient(baseURL: settings.apiBaseURL)
-                .departures(for: stop, limit: 16)
-            let unfiltered = WidgetBoardSnapshot(
-                stop: stop,
-                departures: Array(departures.prefix(16)),
-                updatedAt: .now,
-                sourceLabel: "VRR Live"
-            )
-            SharedStore.saveWidgetSnapshot(unfiltered)
-            return entry(from: unfiltered, line: configuration.line?.number, errorText: nil)
-        } catch {
-            guard let cached else {
-                return DepartureBoardEntry(
-                    date: .now,
-                    snapshot: nil,
-                    errorText: error.localizedDescription,
-                    lineFilter: configuration.line?.number
-                )
-            }
-            return entry(
-                from: cached,
-                line: configuration.line?.number,
-                errorText: cached.departures.isEmpty ? error.localizedDescription : nil
-            )
-        }
+        return Timeline(entries: entries, policy: .after(Date().addingTimeInterval(entry.stop == nil ? 30 * 60 : 5 * 60)))
     }
 
-    private func entry(from snapshot: WidgetBoardSnapshot, line: String?, errorText: String?) -> DepartureBoardEntry {
-        guard let line, !line.isEmpty else {
-            return DepartureBoardEntry(date: .now, snapshot: snapshot, errorText: errorText, lineFilter: nil)
+    private func entry(for configuration: DepartureWidgetIntent) async -> BoardEntry {
+        guard let stop = configuration.stop?.stop ?? SharedStore.suggestedStops.first else {
+            return BoardEntry(date: .now, stop: nil, departures: [], filterTitle: nil, isLive: false,
+                              message: "Widget gedrückt halten → Bearbeiten → Haltestelle wählen")
         }
-        var filtered = snapshot
-        filtered.departures = snapshot.departures.filter { sameLine($0.line, line) }
-        return DepartureBoardEntry(
+        let result = await WidgetData.departures(for: stop, limit: configuration.line == nil ? 25 : 80)
+        var departures = result.departures
+        var filterTitle: String?
+        if let line = configuration.line {
+            departures = departures.filter { line.matches($0) }
+            filterTitle = line.destination.map { "\(line.line) → \($0)" } ?? line.line
+        }
+        return BoardEntry(
             date: .now,
-            snapshot: filtered,
-            errorText: errorText,
-            lineFilter: line
+            stop: stop,
+            departures: departures,
+            filterTitle: filterTitle,
+            isLive: result.live,
+            message: departures.isEmpty ? (result.live ? "Gerade keine Abfahrten" : "Keine Verbindung") : nil
         )
-    }
-
-    private func sameLine(_ lhs: String, _ rhs: String) -> Bool {
-        let canonical: (String) -> String = {
-            $0.filter { !$0.isWhitespace && $0 != "-" }.lowercased()
-        }
-        return canonical(lhs) == canonical(rhs)
     }
 }
 
 struct DepartureBoardWidget: Widget {
-    let kind = "eu.rjuhas.abfahrt.departures"
-
     var body: some WidgetConfiguration {
         AppIntentConfiguration(
-            kind: kind,
-            intent: DepartureWidgetConfigurationIntent.self,
-            provider: DepartureBoardProvider()
+            kind: "eu.rjuhas.abfahrt.board",
+            intent: DepartureWidgetIntent.self,
+            provider: BoardProvider()
         ) { entry in
-            DepartureBoardWidgetView(entry: entry)
-                .containerBackground(for: .widget) {
-                    LinearGradient(
-                        colors: [Color.cyan.opacity(0.22), Color.indigo.opacity(0.12), Color(uiColor: .systemBackground)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                }
+            BoardWidgetView(entry: entry)
+                .containerBackground(for: .widget) { WidgetBackground() }
         }
-        .configurationDisplayName("Live-Abfahrten")
-        .description("Haltestelle und optional Linie direkt beim Bearbeiten des Widgets auswählen.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular])
+        .configurationDisplayName("Abfahrten")
+        .description("Live-Abfahrten einer Haltestelle – optional nur eine Linie in einer Richtung.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryInline])
     }
 }
 
-struct DepartureBoardWidgetView: View {
+struct BoardWidgetView: View {
     @Environment(\.widgetFamily) private var family
-    let entry: DepartureBoardEntry
+    let entry: BoardEntry
 
     var body: some View {
-        if let snapshot = entry.snapshot {
-            Link(destination: stopURL(snapshot.stop)) {
-                switch family {
-                case .systemSmall: small(snapshot)
-                case .systemLarge: large(snapshot)
-                case .accessoryRectangular: accessory(snapshot)
-                default: medium(snapshot)
+        Group {
+            if let stop = entry.stop {
+                content(stop)
+                    .widgetURL(DeepLink.stop(stop.id))
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: "bus.fill").font(.title2).foregroundStyle(Palette.accent)
+                    Text(entry.message ?? "Haltestelle wählen")
+                        .font(.caption.weight(.semibold))
+                        .multilineTextAlignment(.center)
                 }
             }
-        } else {
-            ContentUnavailableView(
-                "Abfahrt",
-                systemImage: "tram.fill",
-                description: Text(entry.errorText ?? "Haltestelle im Widget auswählen")
-            )
         }
     }
 
-    private func small(_ snapshot: WidgetBoardSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            header(snapshot, compact: true)
-            if let first = snapshot.departures.first {
+    @ViewBuilder
+    private func content(_ stop: Stop) -> some View {
+        switch family {
+        case .accessoryInline:
+            if let first = entry.departures.first {
+                Text("\(first.line) \(Formatting.clock(first.time)) · \(first.destination)")
+            } else {
+                Text(stop.name)
+            }
+        case .accessoryRectangular:
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.filterTitle ?? stop.name).font(.caption.weight(.bold)).lineLimit(1)
+                ForEach(entry.departures.prefix(2)) { departure in
+                    HStack {
+                        Text(departure.line).fontWeight(.bold)
+                        Text(departure.destination).lineLimit(1)
+                        Spacer(minLength: 2)
+                        Text(departure.time, style: .time).monospacedDigit()
+                    }
+                    .font(.caption)
+                }
+            }
+        case .systemSmall:
+            small(stop)
+        default:
+            list(stop, count: family == .systemLarge ? 7 : 3)
+        }
+    }
+
+    private func small(_ stop: Stop) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            WidgetHeader(title: stop.name)
+            if let first = entry.departures.first {
                 HStack {
-                    widgetLine(first)
+                    LineBadge(line: first.line, mode: first.mode)
                     Spacer()
-                    if let platform = first.platformText {
-                        platformPill(platform, changed: first.hasPlatformChange)
+                    if let platform = first.platform {
+                        Text("\(first.mode.platformWord) \(platform.label)")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.08), in: .capsule)
                     }
                 }
-                Text(first.destination).font(.caption.bold()).lineLimit(2)
+                Text(first.destination)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
                 Spacer(minLength: 0)
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(first.effectiveTime, style: .time).font(.title2.bold()).monospacedDigit()
-                        Text(first.effectiveTime, style: .relative).font(.caption2.bold()).monospacedDigit()
-                    }
-                    Spacer()
-                    Text(first.isCancelled ? "Ausfall" : first.statusText)
-                        .font(.caption2.bold())
-                        .foregroundStyle(statusColor(first))
+                if first.isCancelled {
+                    Text("Fällt aus").font(.title3.weight(.bold)).foregroundStyle(Palette.cancel)
+                } else {
+                    Text(first.time, style: .relative)
+                        .font(.title2.weight(.heavy))
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
+                }
+                if entry.departures.count > 1 {
+                    let next = entry.departures[1]
+                    Text("danach \(next.line) \(Formatting.clock(next.time))")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             } else {
                 Spacer()
-                Text(entry.lineFilter.map { "Keine Abfahrt für \($0)" } ?? "Keine Abfahrt")
-                    .font(.headline)
-                    .lineLimit(2)
+                Text(entry.message ?? "Keine Abfahrten").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
             }
         }
     }
 
-    private func medium(_ snapshot: WidgetBoardSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            header(snapshot, compact: false)
-            Divider()
-            ForEach(snapshot.departures.prefix(3)) { departure in
-                HStack(spacing: 8) {
-                    widgetLine(departure)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(departure.destination).font(.caption.bold()).lineLimit(1)
-                        if let platform = departure.platformText {
-                            Text(platform)
-                                .font(.caption2.bold())
-                                .foregroundStyle(departure.hasPlatformChange ? .orange : .secondary)
-                        }
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(departure.effectiveTime, style: .time).font(.subheadline.bold()).monospacedDigit()
-                        Text(departure.effectiveTime, style: .relative)
-                            .font(.caption2.bold())
-                            .foregroundStyle(statusColor(departure))
-                            .monospacedDigit()
-                    }
+    private func list(_ stop: Stop, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: family == .systemLarge ? 9 : 7) {
+            WidgetHeader(title: stop.name, subtitle: entry.filterTitle ?? (entry.isLive ? "Live" : "Zuletzt"))
+            if entry.departures.isEmpty {
+                Spacer()
+                Text(entry.message ?? "Keine Abfahrten")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else {
+                ForEach(entry.departures.prefix(count)) { departure in
+                    WidgetDepartureRow(departure: departure, compact: family != .systemLarge)
                 }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func large(_ snapshot: WidgetBoardSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            header(snapshot, compact: false)
-            Divider()
-            ForEach(snapshot.departures.prefix(7)) { departure in
-                HStack(spacing: 9) {
-                    widgetLine(departure)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(departure.destination).font(.subheadline.bold()).lineLimit(1)
-                        HStack(spacing: 6) {
-                            Text(departure.platformText ?? departure.mode.title)
-                                .foregroundStyle(departure.hasPlatformChange ? .orange : .secondary)
-                            Text(departure.timingDetailText).foregroundStyle(.secondary)
-                        }
-                        .font(.caption2)
-                        .lineLimit(1)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(departure.effectiveTime, style: .time).font(.headline).monospacedDigit()
-                        if departure.isCancelled {
-                            Text("Ausfall")
-                                .font(.caption2.bold())
-                                .foregroundStyle(.red)
-                        } else {
-                            HStack(spacing: 3) {
-                                Text(departure.effectiveTime, style: .relative)
-                                Text("· \(departure.statusText)")
-                            }
-                            .font(.caption2.bold())
-                            .foregroundStyle(statusColor(departure))
-                        }
-                    }
-                }
-                if departure.id != snapshot.departures.prefix(7).last?.id { Divider() }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func accessory(_ snapshot: WidgetBoardSnapshot) -> some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(snapshot.stop.name).font(.headline).lineLimit(1)
-                if let first = snapshot.departures.first {
-                    Text("\(first.line) → \(first.destination)").font(.caption).lineLimit(1)
-                }
-            }
-            Spacer()
-            if let first = snapshot.departures.first {
-                VStack(alignment: .trailing) {
-                    Text(first.effectiveTime, style: .time).font(.headline).monospacedDigit()
-                    Text(first.platformText ?? first.statusText).font(.caption2).lineLimit(1)
-                }
+                Spacer(minLength: 0)
             }
         }
-    }
-
-    private func header(_ snapshot: WidgetBoardSnapshot, compact: Bool) -> some View {
-        HStack {
-            Image(systemName: "tram.fill").foregroundStyle(.cyan)
-            Text(snapshot.stop.name).font(compact ? .caption.bold() : .headline).lineLimit(1)
-            Spacer()
-            if !compact {
-                HStack(spacing: 4) {
-                    Circle().fill(.green).frame(width: 6, height: 6)
-                    Text(entry.lineFilter ?? "LIVE")
-                        .font(.caption2.bold())
-                        .foregroundStyle(entry.lineFilter == nil ? .green : .cyan)
-                }
-            }
-        }
-    }
-
-    private func widgetLine(_ departure: Departure) -> some View {
-        Text(departure.line)
-            .font(.caption2.bold())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .background(departure.mode.tintColor, in: .rect(cornerRadius: 6))
-            .lineLimit(1)
-    }
-
-    private func platformPill(_ text: String, changed: Bool) -> some View {
-        Text(text)
-            .font(.caption2.bold())
-            .foregroundStyle(changed ? .orange : .primary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background((changed ? Color.orange : Color.secondary).opacity(0.12), in: .capsule)
-    }
-
-    private func statusColor(_ departure: Departure) -> Color {
-        if departure.isCancelled { return .red }
-        if departure.delayMinutes > 0 { return .orange }
-        return departure.isRealtime ? .green : .secondary
-    }
-
-    private func stopURL(_ stop: TransitStop) -> URL {
-        let encoded = stop.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stop.id
-        return URL(string: "abfahrt://stop/\(encoded)")!
     }
 }
 
-private extension WidgetBoardSnapshot {
-    static var preview: WidgetBoardSnapshot {
-        let stop = TransitStop(id: "de:05112:1000", name: "Duisburg Hbf", locality: "Duisburg")
-        return WidgetBoardSnapshot(
+extension BoardEntry {
+    static var preview: BoardEntry {
+        let stop = Stop(id: "de:05112:16078", name: "Hbf Osteingang", locality: "Duisburg")
+        func departure(_ id: String, _ line: String, _ destination: String, _ minutes: Double, _ platform: String) -> Departure {
+            Departure(
+                id: id, stop: stop, platform: Platform(id: platform, label: platform, coordinate: nil), plannedPlatformLabel: platform,
+                line: line, lineID: nil, lineName: nil, directionCode: nil, destination: destination, origin: nil, mode: .bus,
+                plannedTime: .now.addingTimeInterval(minutes * 60), estimatedTime: nil, isRealtime: true, isCancelled: false,
+                messages: [], tripCode: nil, numericStopID: nil, operatorName: nil, trainName: nil
+            )
+        }
+        return BoardEntry(
+            date: .now,
             stop: stop,
             departures: [
-                Departure(id: "1", stop: stop, line: "U79", destination: "Düsseldorf Universität Ost", mode: .uBahn, plannedTime: .now.addingTimeInterval(240), estimatedTime: .now.addingTimeInterval(300), platform: "1", plannedPlatform: "1", operatorName: "DVG", isRealtime: true, isCancelled: false, route: [], messages: []),
-                Departure(id: "2", stop: stop, line: "S1", destination: "Dortmund Hbf", mode: .sBahn, plannedTime: .now.addingTimeInterval(540), estimatedTime: .now.addingTimeInterval(540), platform: "10", plannedPlatform: "10", operatorName: "DB Regio", isRealtime: true, isCancelled: false, route: [], messages: []),
-                Departure(id: "3", stop: stop, line: "901", destination: "Mülheim Hbf", mode: .tram, plannedTime: .now.addingTimeInterval(720), estimatedTime: nil, platform: "2", plannedPlatform: nil, operatorName: "DVG", isRealtime: false, isCancelled: false, route: [], messages: [])
+                departure("1", "923", "Baerl Kirche", 3, "2"),
+                departure("2", "934", "Großenbaum", 6, "1"),
+                departure("3", "929", "Neukirchen-Vluyn", 9, "3"),
+                departure("4", "928", "Bissingheim", 12, "1")
             ],
-            updatedAt: .now,
-            sourceLabel: "VRR Live"
+            filterTitle: nil,
+            isLive: true,
+            message: nil
         )
     }
 }

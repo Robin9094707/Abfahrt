@@ -15,7 +15,7 @@ struct DepartureAlarmLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading, spacing: 4) {
                         Image(systemName: metadata(context).mode.symbol)
-                            .foregroundStyle(metadata(context).mode.tintColor)
+                            .foregroundStyle(metadata(context).mode.tint)
                         Text(metadata(context).line).font(.headline)
                     }
                 }
@@ -24,18 +24,18 @@ struct DepartureAlarmLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: 9) {
-                        Text(metadata(context).destination).font(.headline).lineLimit(1)
+                        Text(metadata(context).title).font(.headline).lineLimit(1)
                         alarmActions(context)
                     }
                 }
             } compactLeading: {
-                Text(metadata(context).line).font(.caption.bold()).foregroundStyle(metadata(context).mode.tintColor)
+                Text(metadata(context).line).font(.caption.bold()).foregroundStyle(metadata(context).mode.tint)
             } compactTrailing: {
                 timer(context).font(.caption.bold()).monospacedDigit()
             } minimal: {
-                Image(systemName: "alarm.fill").foregroundStyle(metadata(context).mode.tintColor)
+                Image(systemName: "alarm.fill").foregroundStyle(metadata(context).mode.tint)
             }
-            .keylineTint(metadata(context).mode.tintColor)
+            .keylineTint(metadata(context).mode.tint)
         }
     }
 
@@ -44,12 +44,12 @@ struct DepartureAlarmLiveActivityWidget: Widget {
             HStack(spacing: 12) {
                 Image(systemName: metadata(context).mode.symbol)
                     .font(.title2)
-                    .foregroundStyle(metadata(context).mode.tintColor)
+                    .foregroundStyle(metadata(context).mode.tint)
                     .frame(width: 44, height: 44)
-                    .background(metadata(context).mode.tintColor.opacity(0.16), in: .circle)
+                    .background(metadata(context).mode.tint.opacity(0.16), in: .circle)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(metadata(context).line) · \(metadata(context).destination)").font(.headline).lineLimit(1)
-                    Text(metadata(context).stopName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(metadata(context).title).font(.headline).lineLimit(1)
+                    Text(metadata(context).subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 timer(context).font(.title2.bold()).monospacedDigit()
@@ -114,19 +114,18 @@ struct DepartureAlarmLiveActivityWidget: Widget {
                 EmptyView()
             }
         }
-        .tint(metadata(context).mode.tintColor)
+        .tint(metadata(context).mode.tint)
     }
 
     private func metadata(
         _ context: ActivityViewContext<AlarmAttributes<DepartureAlarmMetadata>>
     ) -> DepartureAlarmMetadata {
         context.attributes.metadata ?? DepartureAlarmMetadata(
-            reminderID: context.state.alarmID.uuidString,
             line: "Abfahrt",
-            destination: "Deine Fahrt",
-            stopName: "Haltestelle",
-            departureDate: .now,
-            mode: .unknown
+            title: "Deine Fahrt",
+            subtitle: "Erinnerung",
+            eventDate: .now,
+            mode: .other
         )
     }
 }

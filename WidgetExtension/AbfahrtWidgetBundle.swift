@@ -5,8 +5,8 @@ import WidgetKit
 struct AbfahrtWidgetBundle: WidgetBundle {
     var body: some Widget {
         DepartureBoardWidget()
-        DepartureLiveActivityWidget()
+        PinnedLinesWidget()
+        TripLiveActivityWidget()
         DepartureAlarmLiveActivityWidget()
     }
 }
-
