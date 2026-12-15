@@ -27,10 +27,7 @@ targets:
         excludes:
           - Info.plist
           - Abfahrt.entitlements
-          - Resources
       - path: Shared
-    resources:
-      - path: App/Resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: eu.rjuhas.abfahrt

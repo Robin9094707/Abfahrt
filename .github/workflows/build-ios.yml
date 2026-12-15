@@ -113,6 +113,7 @@ jobs:
           unzip -t Abfahrt-unsigned.ipa
           git archive --format=zip --output=Abfahrt-Source-Code.zip HEAD
 
+          test -f Payload/Abfahrt.app/Assets.car || { echo "Assets.car fehlt – App-Icon nicht eingebunden"; exit 1; }
           echo "Embedded extensions:"
           find Payload/Abfahrt.app -path '*PlugIns/*.appex' -maxdepth 4 -type d -print
           ls -lh Abfahrt-unsigned.ipa Abfahrt-Source-Code.zip
