@@ -21,8 +21,18 @@ struct NavState: Equatable {
     var legIndex: Int
     var phase: Phase
     var position: GeoPoint?
-    /// Position stammt von frischem GPS.
+    /// Position stammt von GPS (frisch oder im Stillstand bestätigt).
     var isGPS: Bool
+    /// Standort ist erlaubt und eingeschaltet (sonst läuft alles nach Fahrplan).
+    var hasLocation: Bool = false
+    /// Spätestens hier losgehen, um das nächste Fahrzeug zu bekommen.
+    var leaveAt: Date?
+    /// Abfahrt ist vorbei, aber kein Einstieg erkannt.
+    var departurePassed: Bool = false
+    /// Im Fahrzeug eingecheckt, aber GPS liegt deutlich neben der Strecke.
+    var awayFromVehicle: Bool = false
+    /// Übernächste Anweisung, wenn sie direkt folgt („Dann rechts …“).
+    var followingInstruction: Int?
     var legProgress: Double
     var progress: Double
     /// Verbleibende Meter im aktuellen Abschnitt.
@@ -90,11 +100,16 @@ struct WalkGuide {
         var cursor = 0.0
         var along: [Double] = []
         for instruction in instructions {
-            if let coordinate = instruction.coordinate, let projection = routePath.project(coordinate), projection.offset < 60 {
+            if !isApple, let index = instruction.pathIndex, routePath.cumulative.indices.contains(index) {
+                // VRR: exakter Punkt im Wegverlauf.
+                cursor = max(cursor, routePath.cumulative[index])
+            } else if let coordinate = instruction.coordinate,
+                      let projection = routePath.project(coordinate, within: cursor...max(cursor, routePath.length)),
+                      projection.offset < 40 {
                 cursor = max(cursor, projection.along)
             }
             along.append(cursor)
-            if instruction.coordinate == nil { cursor += instruction.distance }
+            if instruction.pathIndex == nil, instruction.coordinate == nil { cursor += instruction.distance }
         }
         instructionAlong = along
     }
@@ -295,6 +310,10 @@ extension AppModel {
         navAnnounced = []
         navLegGeometry = [:]
         walkGuide = nil
+        navWalkRouteLoading = nil
+        navAwaySince = nil
+        navMissedLeg = nil
+        navLateProblem = nil
         navOffRouteCount = 0
         navSmoothedDelta = nil
         navLastAlong = [:]
@@ -363,6 +382,14 @@ extension AppModel {
 
 // MARK: - Live-Berechnung
 
+/// Ein GPS-Punkt für die Navigation.
+struct NavFix {
+    var point: GeoPoint
+    var accuracy: Double
+    var speed: Double
+    var age: TimeInterval
+}
+
 extension AppModel {
     private var walkSpeed: Double {
         switch navigation?.options.walkSpeed ?? .normal {
@@ -370,6 +397,11 @@ extension AppModel {
         case .normal: 1.3
         case .fast: 1.55
         }
+    }
+
+    /// Kann die Navigation überhaupt mit GPS arbeiten?
+    var navHasLocation: Bool {
+        settings.gpsTracking && location.isAuthorized
     }
 
     func handleNavigationLocation(_ location: CLLocation) {
@@ -408,6 +440,19 @@ extension AppModel {
         return geometry
     }
 
+    /// GPS-Punkt, wenn brauchbar. Im Stillstand kommen kaum neue Punkte – der letzte gilt dann weiter.
+    private func navFix(from location: CLLocation?) -> NavFix? {
+        guard navHasLocation, let location, location.horizontalAccuracy >= 0, location.horizontalAccuracy < 100 else { return nil }
+        let age = Date().timeIntervalSince(location.timestamp)
+        guard age < 600 else { return nil }
+        return NavFix(
+            point: GeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
+            accuracy: location.horizontalAccuracy,
+            speed: age < 15 ? max(0, location.speed) : 0,
+            age: age
+        )
+    }
+
     /// Berechnet den Navigationszustand neu.
     func updateNavigation(with location: CLLocation?) {
         guard let session = navigation, session.journey.legs.indices.contains(session.legIndex) else {
@@ -423,13 +468,7 @@ extension AppModel {
         let index = session.legIndex
         let leg = journey.legs[index]
         let now = Date()
-
-        var fix: (point: GeoPoint, accuracy: Double, speed: Double)?
-        if settings.gpsTracking, let location, now.timeIntervalSince(location.timestamp) < 45, location.horizontalAccuracy >= 0,
-           location.horizontalAccuracy < 80 {
-            fix = (GeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
-                   location.horizontalAccuracy, max(0, location.speed))
-        }
+        let fix = navFix(from: location)
 
         var state = NavState(
             legIndex: index, phase: .walking, position: fix?.point, isGPS: fix != nil,
@@ -437,6 +476,7 @@ extension AppModel {
             legETA: leg.arrival, arrivalETA: journey.arrival, nextStopIndex: nil, stopsRemaining: nil,
             scheduleDelta: nil, offRoute: false, updatedAt: now
         )
+        state.hasLocation = navHasLocation
 
         if leg.isWalk {
             state.phase = .walking
@@ -456,12 +496,12 @@ extension AppModel {
             return
         }
 
-        // Ankunftszeit: Verspätung des aktuellen Abschnitts auf den Rest übertragen, wenn kein Umstieg mehr folgt.
-        if let legETA = state.legETA, let plannedEnd = leg.arrival {
+        // Ankunftszeit: Abweichung des aktuellen Abschnitts auf den Rest übertragen, wenn kein Umstieg mehr folgt.
+        if let legETA = state.legETA, let plannedEnd = leg.arrival, state.phase != .waiting {
             let shift = legETA.timeIntervalSince(plannedEnd)
             let followingTransit = journey.legs[(index + 1)...].contains { !$0.isWalk }
             if !followingTransit, let arrival = journey.arrival {
-                state.arrivalETA = arrival.addingTimeInterval(shift)
+                state.arrivalETA = max(now, arrival.addingTimeInterval(shift))
             }
         }
         state.progress = overallProgress(journey: journey, index: index, legProgress: state.legProgress)
@@ -478,138 +518,175 @@ extension AppModel {
         return min(1, max(0, position.timeIntervalSince(start) / end.timeIntervalSince(start)))
     }
 
-    private func updateWalking(_ state: inout NavState, leg: TripLeg, index: Int, fix: (point: GeoPoint, accuracy: Double, speed: Double)?, journey: Journey) {
-        let guide = currentWalkGuide(for: index, leg: leg)
+    // MARK: Zu Fuß
+
+    private func updateWalking(_ state: inout NavState, leg: TripLeg, index: Int, fix: NavFix?, journey: Journey) {
+        let next = journey.legs[safe: index + 1]
+        let guide = currentWalkGuide(for: index, leg: leg, from: fix?.point)
+
+        // Ohne Standort: nur Fahrplan, Anweisungen als Liste.
         guard let fix, let guide, guide.routePath.length > 0 else {
-            // Ohne GPS: nach Zeit.
             if let start = leg.departure, let end = leg.arrival, end > start {
                 state.legProgress = min(1, max(0, Date().timeIntervalSince(start) / end.timeIntervalSince(start)))
             }
             state.nextInstruction = guide?.instructions.isEmpty == false ? 0 : nil
-            if fix == nil, let end = leg.arrival, Date() > end.addingTimeInterval(90), index + 1 < journey.legs.count {
-                // Zeitbasiert weiter, damit Countdown und Live-Aktivität stimmen.
+            if let next, !next.isWalk, let departure = next.departure {
+                state.leaveAt = departure.addingTimeInterval(-leg.liveDuration - 60)
+            }
+            if !navHasLocation, let end = leg.arrival, Date() > end.addingTimeInterval(90), index + 1 < journey.legs.count {
                 advanceLeg()
             }
             return
         }
-        let previous = navLastAlong[index] ?? 0
-        guard let projection = guide.routePath.project(fix.point) else { return }
-        let along = max(projection.along, previous - 60)
-        navLastAlong[index] = along
-        let length = guide.routePath.length
-        let remaining = max(0, length - along)
-        state.legRemaining = remaining
-        state.legProgress = length > 0 ? min(1, along / length) : 1
-        state.legETA = Date().addingTimeInterval(remaining / walkSpeed)
 
-        // Vom Weg abgekommen → neu berechnen (Apple Karten).
-        let offLimit = max(35, fix.accuracy * 1.4)
-        if projection.offset > offLimit {
+        let length = guide.routePath.length
+        let projection = guide.routePath.project(fix.point)
+        let previous = navLastAlong[index] ?? 0
+        // Nur kleine Rücksprünge zulassen (GPS-Rauschen), sonst die neue Position nehmen.
+        var along = projection?.along ?? previous
+        if along < previous, previous - along < 25 { along = previous }
+        navLastAlong[index] = along
+        let remaining = max(0, length - along)
+        let target = leg.destination.coordinate ?? guide.path.last
+        let direct = target.map { fix.point.distance(to: $0) } ?? remaining
+        state.legRemaining = min(remaining + (projection?.offset ?? 0), max(remaining, direct))
+        state.legProgress = length > 0 ? min(1, along / length) : 1
+        state.legETA = Date().addingTimeInterval((state.legRemaining ?? remaining) / walkSpeed)
+
+        // Wann losgehen? (Nächstes Fahrzeug minus Fußweg minus 1 Min Puffer.)
+        if let next, !next.isWalk, let departure = next.departure {
+            state.leaveAt = departure.addingTimeInterval(-((state.legRemaining ?? remaining) / walkSpeed) - 60)
+        }
+
+        // Vom Weg abgekommen → neu berechnen.
+        let offset = projection?.offset ?? .infinity
+        let offLimit = max(30, min(60, fix.accuracy * 1.5))
+        if offset > offLimit, fix.age < 30 {
             navOffRouteCount += 1
             state.offRoute = navOffRouteCount >= 3
-            if navOffRouteCount >= 3, Date().timeIntervalSince(navLastReroute) > 25,
-               let target = leg.destination.coordinate ?? guide.path.last {
+            if navOffRouteCount >= 3, Date().timeIntervalSince(navLastReroute) > 20, let target {
                 navLastReroute = .now
                 let from = fix.point
-                Task { await reroute(index: index, from: from, to: target) }
+                Task { await loadWalkRoute(index: index, from: from, to: target, reason: .offRoute) }
             }
         } else {
             navOffRouteCount = 0
         }
 
-        // Nächste Anweisung.
-        if let next = guide.instructionAlong.indices.first(where: { guide.instructionAlong[$0] > along + 4 }) {
-            state.nextInstruction = next
-            state.instructionDistance = guide.instructionAlong[next] - along
-            announceWalkInstruction(guide.instructions[next], index: next, leg: index, distance: guide.instructionAlong[next] - along)
+        // Nächste Anweisung + Vorschau auf die übernächste.
+        if let nextIndex = guide.instructionAlong.indices.first(where: { guide.instructionAlong[$0] > along + 5 }) {
+            let distance = guide.instructionAlong[nextIndex] - along
+            state.nextInstruction = nextIndex
+            state.instructionDistance = distance
+            if guide.instructionAlong.indices.contains(nextIndex + 1),
+               guide.instructionAlong[nextIndex + 1] - guide.instructionAlong[nextIndex] < 60 {
+                state.followingInstruction = nextIndex + 1
+            }
+            announceWalkInstruction(guide.instructions[nextIndex], index: nextIndex, leg: index, distance: distance, guide: guide.isApple)
         } else {
-            state.nextInstruction = guide.instructions.indices.last
-            state.instructionDistance = remaining
+            state.nextInstruction = nil
+            state.instructionDistance = state.legRemaining
         }
 
         // Ziel des Fußwegs erreicht?
-        let target = leg.destination.coordinate ?? guide.path.last
-        let distanceToTarget = target.map { fix.point.distance(to: $0) } ?? remaining
-        if remaining < 18 || distanceToTarget < max(18, min(35, fix.accuracy)) {
+        if remaining < 15 || direct < max(15, min(30, fix.accuracy)) {
             advanceLeg()
             return
         }
 
-        // Schon im nächsten Fahrzeug? (GPS schlecht an der Haltestelle.)
-        if index + 1 < journey.legs.count, !journey.legs[index + 1].isWalk, detectBoarding(leg: journey.legs[index + 1], index: index + 1, fix: fix) {
+        // Schon im nächsten Fahrzeug? (Haltestelle wurde ohne GPS-Treffer erreicht.)
+        if let next, !next.isWalk, fix.age < 30, detectBoarding(leg: next, index: index + 1, fix: fix) {
             navigation?.legIndex = index + 1
             navigation?.boardedLeg = index + 1
-            announceLegStart(force: false)
+            announceBoarded(next)
         }
     }
 
-    private func updateWaiting(_ state: inout NavState, leg: TripLeg, index: Int, fix: (point: GeoPoint, accuracy: Double, speed: Double)?) {
+    // MARK: An der Haltestelle
+
+    private func updateWaiting(_ state: inout NavState, leg: TripLeg, index: Int, fix: NavFix?) {
         state.legETA = leg.departure
         if let fix, let origin = leg.origin.coordinate {
             state.legRemaining = fix.point.distance(to: origin)
         }
         guard let departure = leg.departure else { return }
-        if let fix {
-            if detectBoarding(leg: leg, index: index, fix: fix) {
+        let now = Date()
+
+        if navHasLocation {
+            // Mit Standort: Einsteigen nur, wenn GPS die Fahrt wirklich zeigt.
+            if let fix, fix.age < 30, detectBoarding(leg: leg, index: index, fix: fix) {
                 navigation?.boardedLeg = index
+                navMissedLeg = nil
                 announceBoarded(leg)
                 return
             }
-            // Verpasst: Abfahrt ist 2 Minuten vorbei und man steht noch an der Haltestelle.
-            if !leg.isCancelled, Date() > departure.addingTimeInterval(150), let origin = leg.origin.coordinate,
-               fix.point.distance(to: origin) < 200, fix.speed < 3 {
-                navMissedLeg = index
+            if now > departure.addingTimeInterval(90), !leg.isCancelled {
+                state.departurePassed = true
+                // Verpasst, wenn man 3 Minuten nach Abfahrt nicht auf der Strecke unterwegs ist.
+                if now > departure.addingTimeInterval(180), let fix, !isOnLegPath(index: index, fix: fix, minAlong: 150) {
+                    navMissedLeg = index
+                }
             }
-        } else if Date() > departure.addingTimeInterval(60), !leg.isCancelled {
-            // Ohne GPS nach Fahrplan einsteigen.
+        } else if now > departure.addingTimeInterval(60), !leg.isCancelled {
+            // Ohne Standort nach Fahrplan einsteigen.
             navigation?.boardedLeg = index
         }
     }
 
-    private func detectBoarding(leg: TripLeg, index: Int, fix: (point: GeoPoint, accuracy: Double, speed: Double)) -> Bool {
-        guard let departure = leg.departure, Date() > departure.addingTimeInterval(-120),
-              let geometry = legGeometry(index),
-              let projection = geometry.path.project(fix.point) else { return false }
-        let onLine = projection.offset < max(45, fix.accuracy * 1.5)
-        return onLine && (projection.along > 160 || (fix.speed > 5 && projection.along > 60))
+    private func detectBoarding(leg: TripLeg, index: Int, fix: NavFix) -> Bool {
+        guard let departure = leg.departure, Date() > departure.addingTimeInterval(-120) else { return false }
+        return isOnLegPath(index: index, fix: fix, minAlong: 160) || (fix.speed > 4.5 && isOnLegPath(index: index, fix: fix, minAlong: 60))
     }
 
-    private func updateRiding(_ state: inout NavState, leg: TripLeg, index: Int, fix: (point: GeoPoint, accuracy: Double, speed: Double)?) {
+    private func isOnLegPath(index: Int, fix: NavFix, minAlong: Double) -> Bool {
+        guard let geometry = legGeometry(index), let projection = geometry.path.project(fix.point) else { return false }
+        return projection.offset < max(45, min(90, fix.accuracy * 1.5)) && projection.along > minAlong
+    }
+
+    // MARK: Im Fahrzeug
+
+    private func updateRiding(_ state: inout NavState, leg: TripLeg, index: Int, fix: NavFix?) {
         let geometry = legGeometry(index)
         let now = Date()
         var along: Double?
-        if let fix, let geometry, let projection = geometry.path.project(fix.point), projection.offset < 400 {
-            let previous = navLastAlong[index] ?? 0
-            let value = max(projection.along, previous - 80)
-            navLastAlong[index] = value
-            along = value
+        if let fix, let geometry, let projection = geometry.path.project(fix.point) {
+            if projection.offset < max(120, fix.accuracy * 2) {
+                let previous = navLastAlong[index] ?? 0
+                let value = previous - projection.along > 150 ? previous : max(projection.along, previous - 40)
+                navLastAlong[index] = value
+                along = value
+                navAwaySince = nil
+            } else if fix.age < 60 {
+                // Deutlich neben der Strecke: wohl nicht (mehr) im Fahrzeug.
+                if navAwaySince == nil { navAwaySince = now }
+                if let since = navAwaySince, now.timeIntervalSince(since) > 60 { state.awayFromVehicle = true }
+            }
         }
 
         if let along, let geometry {
             let length = geometry.path.length
             state.legProgress = length > 0 ? min(1, along / length) : 0
             state.legRemaining = max(0, length - along)
-            state.position = geometry.path.point(at: along) ?? state.position
             if let next = geometry.stopAlong.indices.first(where: { geometry.stopAlong[$0] > along + 25 }) {
                 state.nextStopIndex = next
-                state.stopsRemaining = max(0, leg.stops.count - next)
+                state.stopsRemaining = max(1, leg.stops.count - 1 - next + 1)
             } else {
                 state.nextStopIndex = leg.stops.indices.last
-                state.stopsRemaining = 0
+                state.stopsRemaining = 1
             }
             // Abweichung zum Fahrplan an der aktuellen Stelle → Ankunft hochrechnen.
-            if let scheduled = scheduledTime(at: along, leg: leg, geometry: geometry) {
+            if let scheduled = scheduledTime(at: along, leg: leg, geometry: geometry), let plannedArrival = leg.destination.planned {
                 let raw = min(30 * 60, max(-6 * 60, now.timeIntervalSince(scheduled)))
-                let smoothed = navSmoothedDelta.map { $0 * 0.7 + raw * 0.3 } ?? raw
+                let smoothed = navSmoothedDelta.map { $0 * 0.75 + raw * 0.25 } ?? raw
                 navSmoothedDelta = smoothed
                 state.scheduleDelta = smoothed
-                if let arrival = leg.arrival {
-                    let known = leg.destination.delayMinutes > 0 ? 0 : smoothed
-                    state.legETA = max(now, arrival.addingTimeInterval(leg.isRealtime ? smoothed * 0.5 + known * 0.5 : smoothed))
-                }
+                var eta = plannedArrival.addingTimeInterval(smoothed)
+                // Live-Prognose des VRR mit einbeziehen.
+                if let estimated = leg.destination.estimated { eta = Date(timeIntervalSince1970: (eta.timeIntervalSince1970 + estimated.timeIntervalSince1970) / 2) }
+                state.legETA = max(now.addingTimeInterval((state.legRemaining ?? 0) / 25), eta)
             }
             var atDestination = (state.legRemaining ?? .infinity) < 40
-            if let fix, let target = leg.destination.coordinate, fix.point.distance(to: target) < 45 { atDestination = true }
+            if let fix, let target = leg.destination.coordinate, fix.point.distance(to: target) < 40, fix.speed < 3 { atDestination = true }
             if atDestination {
                 announceExit(leg: leg, index: index, now: true)
                 advanceLeg()
@@ -620,23 +697,23 @@ extension AppModel {
             if let start = leg.departure, let end = leg.arrival, end > start {
                 state.legProgress = min(1, max(0, now.timeIntervalSince(start) / end.timeIntervalSince(start)))
             }
-            if let next = leg.stops.indices.first(where: { (leg.stops[$0].arrival ?? .distantPast) > now.addingTimeInterval(-20) }) {
+            if let next = leg.stops.indices.dropFirst().first(where: { (leg.stops[$0].arrival ?? .distantPast) > now.addingTimeInterval(-20) }) {
                 state.nextStopIndex = next
-                state.stopsRemaining = max(0, leg.stops.count - next)
+                state.stopsRemaining = max(1, leg.stops.count - next)
             }
-            if let geometry {
+            if let geometry, !state.isGPS || state.awayFromVehicle {
                 state.position = geometry.path.point(at: geometry.path.length * state.legProgress)
             }
-            if let end = leg.arrival, now > end.addingTimeInterval(45) {
+            if let end = leg.arrival, now > end.addingTimeInterval(navHasLocation ? 600 : 45) {
                 advanceLeg()
                 return
             }
         }
 
-        // Ausstiegs-Hinweis.
-        if settings.navigationExitAlert, let eta = state.legETA {
+        // Ausstiegs-Hinweis (nur, wenn man wirklich unterwegs ist).
+        if settings.navigationExitAlert, let eta = state.legETA, !state.awayFromVehicle {
             let lead = Double(max(1, settings.exitAlertMinutes) * 60)
-            let close = eta.timeIntervalSince(now) <= lead + 20 || (state.legRemaining ?? .infinity) < 450 || state.stopsRemaining == 1
+            let close = eta.timeIntervalSince(now) <= lead + 20 || (state.legRemaining ?? .infinity) < 450
             if close, let departure = leg.departure, now > departure.addingTimeInterval(45) {
                 announceExit(leg: leg, index: index, now: false)
             }
@@ -659,14 +736,29 @@ extension AppModel {
         return nil
     }
 
+    /// Doch nicht eingestiegen: zurück zum Warten bzw. als verpasst markieren.
+    func notBoarded() {
+        guard let session = navigation else { return }
+        navigation?.boardedLeg = nil
+        navAwaySince = nil
+        if let departure = session.journey.legs[safe: session.legIndex]?.departure, departure < Date() {
+            navMissedLeg = session.legIndex
+        }
+        saveNavigation()
+        updateNavigation(with: location.current)
+        Task { await evaluateProblems() }
+    }
+
     private func advanceLeg() {
         guard let session = navigation else { return }
         cancelExitAlarm()
         let next = session.legIndex + 1
         navigation?.legIndex = next
         walkGuide = nil
+        navWalkRouteLoading = nil
         navOffRouteCount = 0
         navSmoothedDelta = nil
+        navAwaySince = nil
         if next >= session.journey.legs.count {
             arrived()
         } else {
@@ -690,54 +782,83 @@ extension AppModel {
     }
 }
 
-// MARK: - Fußweg
+// MARK: - Fußweg (Apple Karten)
 
 extension AppModel {
-    func currentWalkGuide(for index: Int, leg: TripLeg) -> WalkGuide? {
-        if let walkGuide, walkGuide.legIndex == index { return walkGuide }
-        var path = leg.drawPath
-        // Startet die Route am eigenen Standort, beginnt der Weg dort.
-        if index == 0, path.count < 2, let point = location.point, let target = leg.destination.coordinate {
-            path = [point, target]
+    enum WalkRouteReason { case start, offRoute }
+
+    /// Aktueller Fußweg. Bevorzugt eine Route von Apple Karten (genaue Straßennamen),
+    /// bis sie da ist, dient der Weg des VRR als Vorlage.
+    func currentWalkGuide(for index: Int, leg: TripLeg, from point: GeoPoint?) -> WalkGuide? {
+        if let walkGuide, walkGuide.legIndex == index {
+            return walkGuide
         }
+        if navWalkRouteLoading != index, let target = leg.destination.coordinate {
+            // Startpunkt: eigene Position, wenn man in der Nähe des Wegs ist oder es der erste Abschnitt ist.
+            let start = point ?? leg.origin.coordinate ?? leg.drawPath.first
+            if let start {
+                navWalkRouteLoading = index
+                Task { await loadWalkRoute(index: index, from: start, to: target, reason: .start) }
+            }
+        }
+        var path = leg.drawPath
+        if path.count < 2, let point, let target = leg.destination.coordinate { path = [point, target] }
         guard path.count >= 2 else { return nil }
         let guide = WalkGuide(legIndex: index, path: path, instructions: leg.instructions, isApple: false)
         walkGuide = guide
         return guide
     }
 
-    /// Neue Fußroute über Apple Karten, wenn man vom Weg abweicht.
-    func reroute(index: Int, from: GeoPoint, to target: GeoPoint) async {
+    /// Lädt die Fußroute über Apple Karten.
+    func loadWalkRoute(index: Int, from: GeoPoint, to target: GeoPoint, reason: WalkRouteReason) async {
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: from.clCoordinate))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: target.clCoordinate))
         request.transportType = .walking
         guard let route = try? await MKDirections(request: request).calculate().routes.first,
-              navigation?.legIndex == index else { return }
-        let points = route.polyline.geoPoints
+              navigation?.legIndex == index else {
+            // Fallback: Der VRR-Weg bleibt.
+            return
+        }
+        var points = route.polyline.geoPoints
+        // Letztes Stück bis exakt zum Steig ergänzen.
+        if let last = points.last, last.distance(to: target) > 8 { points.append(target) }
         guard points.count >= 2 else { return }
         var instructions: [WalkInstruction] = []
-        for step in route.steps where !step.instructions.isEmpty {
+        for (offset, step) in route.steps.enumerated() {
+            let text = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
             let stepPoints = step.polyline.geoPoints
+            let isLast = offset == route.steps.count - 1
             instructions.append(WalkInstruction(
-                text: step.instructions,
+                text: isLast ? Self.arrivalText(for: navigation?.journey.legs[safe: index + 1], leg: navigation?.journey.legs[safe: index]) : text,
                 street: nil,
-                turn: Self.turn(from: step.instructions),
+                turn: isLast ? "DESTINATION" : Self.turn(from: text),
                 distance: step.distance,
-                coordinate: stepPoints.first
+                coordinate: isLast ? (stepPoints.last ?? target) : stepPoints.first
             ))
         }
+        let previous = walkGuide
         walkGuide = WalkGuide(legIndex: index, path: points, instructions: instructions, isApple: true)
         navLastAlong[index] = 0
         navOffRouteCount = 0
-        if let first = instructions.first {
+        if reason == .offRoute, previous != nil, let first = instructions.first {
             speakWalking("Route wird neu berechnet. \(first.text)")
         }
         updateNavigation(with: location.current)
     }
 
+    private static func arrivalText(for next: TripLeg?, leg: TripLeg?) -> String {
+        if let next, !next.isWalk {
+            if let platform = next.origin.platform { return "Zu \(next.mode.platformWord) \(platform) – Ziel erreicht" }
+            return "Haltestelle \(next.origin.name) erreicht"
+        }
+        return "Ziel erreicht" + (leg.map { ": \($0.destination.name)" } ?? "")
+    }
+
     private static func turn(from text: String) -> String {
         let value = text.lowercased()
+        if value.contains("wenden") || value.contains("kehrt") { return "U_TURN" }
         if value.contains("scharf links") { return "SHARP_LEFT" }
         if value.contains("scharf rechts") { return "SHARP_RIGHT" }
         if value.contains("leicht links") || value.contains("links halten") { return "SLIGHT_LEFT" }
@@ -784,9 +905,9 @@ extension AppModel {
         speech.speak(text, urgent: urgent)
     }
 
-    private func announceWalkInstruction(_ instruction: WalkInstruction, index: Int, leg: Int, distance: Double) {
+    private func announceWalkInstruction(_ instruction: WalkInstruction, index: Int, leg: Int, distance: Double, guide isApple: Bool) {
         guard canSpeakWalking else { return }
-        let base = "walk-\(leg)-\(index)"
+        let base = "walk-\(leg)-\(isApple ? "a" : "v")-\(index)"
         if distance < 30, !navAnnounced.contains(base + "-now") {
             navAnnounced.insert(base + "-now")
             navAnnounced.insert(base + "-pre")
@@ -1058,7 +1179,7 @@ extension AppModel {
                 id: "missed-\(missed)",
                 kind: .missed,
                 title: "\(leg.badgeLine) verpasst?",
-                detail: "Du bist noch an \(leg.origin.name). Hier sind die schnellsten Alternativen.",
+                detail: "Seit der Abfahrt wurde keine Fahrt erkannt. Tippe auf Alternativen für die schnellste Verbindung ab deinem Standort.",
                 legIndex: missed
             ))
         }
@@ -1102,7 +1223,8 @@ extension AppModel {
         haptic(.error)
         let leg = navigation?.journey.legs[safe: problem.legIndex]
         speakTransit("Achtung. \(problem.title). Ich suche die schnellste Alternative.", urgent: true)
-        if settings.disruptionAlarm {
+        // Wecker nur bei Störungen, die man selbst nicht sieht (Ausfall, Anschluss weg).
+        if settings.disruptionAlarm, problem.kind == .cancelled || problem.kind == .brokenTransfer {
             _ = try? await AlarmService.schedule(
                 title: "Verbindung gestört",
                 alertTitle: problem.title,
@@ -1205,6 +1327,8 @@ extension AppModel {
         navLegGeometry = [:]
         navLastAlong = [:]
         walkGuide = nil
+        navWalkRouteLoading = nil
+        navAwaySince = nil
         navAnnounced = navAnnounced.filter { $0 == "arrived" }
         navLastAnnouncedArrival = journey.arrival
         showAlternatives = false

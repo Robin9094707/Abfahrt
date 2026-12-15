@@ -135,6 +135,8 @@ final class AppModel {
     @ObservationIgnored var navLastReroute = Date.distantPast
     @ObservationIgnored var navSmoothedDelta: TimeInterval?
     @ObservationIgnored var navMissedLeg: Int?
+    @ObservationIgnored var navAwaySince: Date?
+    @ObservationIgnored var navWalkRouteLoading: Int?
     @ObservationIgnored var navLateProblem: NavProblem?
     @ObservationIgnored var navExitAlarm: (leg: Int, fire: Date, id: UUID?)?
     @ObservationIgnored var navLastAnnouncedArrival: Date?
@@ -245,7 +247,11 @@ final class AppModel {
                 return point.distance(to: target) < max(2_000, alarm.radius * 3)
             }
         }
-        location.setPrecision(precise ? .navigation : .coarse)
+        if navigation != nil, location.isAuthorized {
+            location.setPrecision(.turnByTurn)
+        } else {
+            location.setPrecision(precise ? .navigation : .coarse)
+        }
     }
 
     // MARK: Hier – Standort & nächste Haltestelle

@@ -269,6 +269,8 @@ struct WalkInstruction: Codable, Hashable, Sendable {
     var turn: String
     var distance: Double
     var coordinate: GeoPoint?
+    /// Index im Wegverlauf (`TripLeg.path`), an dem die Anweisung gilt.
+    var pathIndex: Int?
 
     var symbol: String {
         switch turn {
@@ -522,20 +524,7 @@ extension VRRParser {
         let stopsRaw = json["stopSequence"] as? [Any] ?? []
         let path = (json["coords"] as? [Any] ?? []).compactMap { coordinate($0) }
 
-        var instructions: [WalkInstruction] = []
-        for value in json["pathDescriptions"] as? [Any] ?? [] {
-            guard let item = value as? JSON else { continue }
-            let turn = string(item["turnDirection"]) ?? "STRAIGHT"
-            let manoeuvre = string(item["manoeuvre"]) ?? ""
-            let street = string(item["name"]).flatMap { $0.isEmpty ? nil : $0 }
-            instructions.append(WalkInstruction(
-                text: walkText(turn: turn, manoeuvre: manoeuvre, street: street),
-                street: street,
-                turn: manoeuvre == "DESTINATION" ? "DESTINATION" : turn,
-                distance: double(item["distance"]) ?? 0,
-                coordinate: coordinate(item["coord"])
-            ))
-        }
+        let instructions = walkInstructions(json["pathDescriptions"] as? [Any] ?? [])
 
         var messages = (json["infos"] as? [Any] ?? []).compactMap { value -> ServiceMessage? in
             guard let info = value as? JSON else { return nil }
@@ -586,6 +575,42 @@ extension VRRParser {
             messages: messages,
             hints: hints
         )
+    }
+
+    /// Fußweg-Anweisungen des VRR, bereinigt: keine „Einstieg Bus …“-Pseudostraßen,
+    /// keine Mini-Schritte ohne Richtungswechsel, Position über den Index im Wegverlauf.
+    static func walkInstructions(_ raw: [Any]) -> [WalkInstruction] {
+        var result: [WalkInstruction] = []
+        for (offset, value) in raw.enumerated() {
+            guard let item = value as? JSON else { continue }
+            let turn = string(item["turnDirection"]) ?? "STRAIGHT"
+            let manoeuvre = (string(item["manoeuvre"]) ?? "").uppercased()
+            var street = string(item["name"]).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+            if let name = street?.lowercased(),
+               name.hasPrefix("einstieg") || name.hasPrefix("ausstieg") || name.hasPrefix("umstieg") || name.hasPrefix("ziel") {
+                street = nil
+            }
+            // Ein-/Ausstieg ist das Ende des Fußwegs, keine eigene Anweisung.
+            if manoeuvre == "ENTER" || manoeuvre == "LEAVE" || manoeuvre == "DESTINATION" { continue }
+            let distance = double(item["distance"]) ?? 0
+            let isStraight = turn == "STRAIGHT" || turn == "UNKNOWN"
+            let isSpecial = (street ?? "").lowercased().contains("ampel") || (street ?? "").lowercased().contains("treppe")
+                || (street ?? "").lowercased().contains("aufzug")
+            // Geradeaus ohne neue Straße nach dem Start bringt nichts.
+            if offset > 0, isStraight, street == nil, !isSpecial { continue }
+            let text = offset == 0 && isStraight && !isSpecial
+                ? (street.map { "Losgehen auf \($0)" } ?? "Losgehen")
+                : walkText(turn: turn, manoeuvre: manoeuvre, street: street)
+            result.append(WalkInstruction(
+                text: text,
+                street: street,
+                turn: turn == "UNKNOWN" ? "STRAIGHT" : turn,
+                distance: distance,
+                coordinate: coordinate(item["coord"]),
+                pathIndex: int(item["fromCoordsIndex"])
+            ))
+        }
+        return result
     }
 
     private static func pathLength(_ path: [GeoPoint]) -> Double? {

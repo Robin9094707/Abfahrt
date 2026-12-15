@@ -1,7 +1,16 @@
-# Abfahrt 3.2
+# Abfahrt 3.2.1
 
 Native iOS-App für Live-Abfahrten im VRR – tiefschwarzes, ruhiges Design mit Liquid Glass nur dort, wo es hingehört (Tab-Leiste, schwebende Bedienelemente).
 **Kein eigener Server:** Das iPhone (und die Widgets) fragen die öffentliche VRR-Schnittstelle direkt ab.
+
+## Neu in 3.2.1: Navigation überarbeitet
+
+- **Kein falsches „Eingestiegen“ mehr:** Mit Standort wird ein Einstieg nur erkannt, wenn GPS die Fahrt auf der Strecke zeigt. Nach der Abfahrt ohne erkannte Fahrt: „Abfahrt vorbei – eingestiegen?“ mit *Eingestiegen* / *Alternativen*. Liegt man im Fahrzeug deutlich neben der Strecke, fragt die App nach („Nicht drin“).
+- **GPS auch im Stillstand:** Während der Navigation kommt jede Sekunde ein Standort; stehst du still, gilt der letzte Punkt weiter.
+- **Fußwege über Apple Karten:** genaue Straßennamen und Abbiegehinweise, neue Route bei Abweichung; der VRR-Weg ist nur Rückfall (ohne Pseudo-Einträge wie „Einstieg Bus …“).
+- **„Losgehen in 4 Min“**, solange noch Zeit ist, dann Anweisungen mit „Dann: …“-Vorschau.
+- **Neue Bedienung:** Übersicht/Folgen und Ansagen als Knöpfe rechts, Minimieren/Alternativen/Ende unten; Kompass unter der Statusleiste entfernt. Im Fahrzeug „Noch 3 Halte“, „Nächster Halt“, „Jetzt aussteigen“ mit Ausstieg „in 4 Min“.
+- Wecker bei Störungen nur für Ausfälle und geplatzte Anschlüsse.
 
 ## Neu in 3.2: Navigation für Bus, Bahn, Zug und zu Fuß
 

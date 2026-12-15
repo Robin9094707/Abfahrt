@@ -84,7 +84,10 @@ enum NavigationActivityService {
         case .walking:
             let next = journey.legs[safe: state.legIndex + 1]
             content.phase = next.map { !$0.isWalk } == true && state.legIndex > 0 ? .transfer : .walking
-            if let guide, let index = state.nextInstruction, guide.instructions.indices.contains(index) {
+            if let leaveAt = state.leaveAt, leaveAt > Date().addingTimeInterval(60), state.legProgress < 0.1 {
+                content.symbol = "figure.walk.departure"
+                content.title = "Losgehen um \(Formatting.clock(leaveAt))"
+            } else if let guide, guide.legIndex == state.legIndex, let index = state.nextInstruction, guide.instructions.indices.contains(index) {
                 let instruction = guide.instructions[index]
                 content.symbol = instruction.symbol
                 content.title = instruction.text
@@ -93,7 +96,14 @@ enum NavigationActivityService {
                 content.title = "Zu Fuß zu \(leg.destination.name)"
             }
             if let distance = state.instructionDistance { content.distanceText = DistanceText.short(distance) }
-            if let next, !next.isWalk, let departure = next.departure {
+            if let leaveAt = state.leaveAt, leaveAt > Date().addingTimeInterval(60), state.legProgress < 0.1 {
+                content.line = next?.badgeLine
+                content.mode = next?.mode
+                content.subtitle = "\(leg.walkMinutes) Min zu Fuß zu \(leg.destination.name)"
+                content.countdownTo = leaveAt
+                content.countdownLabel = "Losgehen"
+                content.distanceText = nil
+            } else if let next, !next.isWalk, let departure = next.departure {
                 content.line = next.badgeLine
                 content.mode = next.mode
                 content.subtitle = "\(next.badgeLine) → \(next.direction ?? next.destination.name)" + (next.origin.platform.map { " · \(next.mode.platformWord) \($0)" } ?? "")
@@ -117,6 +127,11 @@ enum NavigationActivityService {
             content.subtitle = parts.joined(separator: " · ")
             content.countdownTo = leg.departure
             content.countdownLabel = "Abfahrt"
+            if state.departurePassed {
+                content.title = "\(leg.badgeLine): Abfahrt vorbei"
+                content.subtitle = "Kein Einstieg erkannt – Alternativen in der App"
+                content.countdownTo = nil
+            }
         case .riding:
             content.phase = .riding
             content.symbol = leg.mode.symbol
@@ -133,7 +148,8 @@ enum NavigationActivityService {
             content.subtitle = parts.isEmpty ? leg.badgeLine : parts.joined(separator: " · ")
             content.countdownTo = state.legETA ?? leg.arrival
             content.countdownLabel = "Ausstieg"
-            if let remaining = state.legRemaining { content.distanceText = DistanceText.short(remaining) }
+            if let remaining = state.legRemaining, state.isGPS { content.distanceText = DistanceText.short(remaining) }
+            if state.awayFromVehicle { content.alert = "Du bist nicht auf der Strecke von \(leg.badgeLine)" }
         case .arrived:
             break
         }

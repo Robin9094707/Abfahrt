@@ -1,11 +1,12 @@
 import MapKit
 import SwiftUI
 
-/// Vollbild-Navigation wie in Karten-Apps: Anweisung oben, Karte, Zeitstrahl unten.
+/// Vollbild-Navigation wie in Karten-Apps: Anweisung oben, Karte, Ankunft und Zeitstrahl unten.
 struct LiveNavigationView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var camera: MapCameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
+    @State private var overview = false
     @State private var expanded = false
     @State private var confirmEnd = false
     @GestureState private var drag: CGFloat = 0
@@ -18,20 +19,24 @@ struct LiveNavigationView: View {
                 map(journey)
                     .ignoresSafeArea()
                 VStack(spacing: 10) {
-                    topBar
                     InstructionCard()
                     ProblemsBanner()
+                    HStack(alignment: .top) {
+                        Spacer()
+                        controlColumn(journey)
+                    }
                     Spacer(minLength: 0)
-                    recenterButton
                     bottomPanel(journey)
                 }
                 .padding(.horizontal, 12)
+                .padding(.top, 4)
             } else {
                 StateCard(symbol: "flag.checkered", title: "Keine Navigation", message: "Plane im Tab „Route“ eine Verbindung und starte die Navigation.")
                     .padding()
             }
         }
         .preferredColorScheme(.dark)
+        .animation(.snappy, value: model.navProblems.map(\.id))
         .sheet(isPresented: $model.showAlternatives) {
             AlternativesSheet().environment(model)
         }
@@ -44,21 +49,37 @@ struct LiveNavigationView: View {
             }
         }
         .task {
+            model.updateNavigation(with: model.location.current)
             await model.refreshNavigation(force: true)
         }
         .onChange(of: model.navigation == nil) { _, ended in
             if ended { dismiss() }
         }
+        .onChange(of: model.navState?.phase) { _, _ in follow(animated: true) }
     }
 
     // MARK: Karte
+
+    private var followsHeading: Bool {
+        model.navState?.phase == .walking
+    }
+
+    private func follow(animated: Bool) {
+        guard !overview else { return }
+        let position = MapCameraPosition.userLocation(followsHeading: followsHeading, fallback: .automatic)
+        if animated {
+            withAnimation(.smooth(duration: 0.6)) { camera = position }
+        } else {
+            camera = position
+        }
+    }
 
     private func map(_ journey: Journey) -> some View {
         Map(position: $camera) {
             JourneyMapContent(journey: journey, currentLeg: model.navState?.legIndex, guide: model.walkGuide)
             UserAnnotation()
-            if let state = model.navState, state.phase == .riding, !state.isGPS, let position = state.position,
-               let leg = journey.legs[safe: state.legIndex] {
+            if let state = model.navState, state.phase == .riding, !state.isGPS || state.awayFromVehicle,
+               let position = state.position, let leg = journey.legs[safe: state.legIndex] {
                 Annotation(leg.badgeLine, coordinate: position.clCoordinate) {
                     Image(systemName: leg.mode.symbol)
                         .font(.footnote.weight(.bold))
@@ -73,57 +94,54 @@ struct LiveNavigationView: View {
         }
         .mapStyle(.standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .excludingAll))
         .mapControls {
-            MapCompass()
-            MapScaleView()
+            MapCompass().mapControlVisibility(.hidden)
+            MapPitchToggle().mapControlVisibility(.hidden)
+        }
+        .onMapCameraChange(frequency: .onEnd) { _ in
+            if !camera.followsUserLocation, camera.positionedByUser { overview = false }
         }
     }
 
-    private var recenterButton: some View {
-        HStack {
-            Spacer()
-            if !camera.followsUserLocation {
-                Button {
-                    withAnimation(.smooth) { camera = .userLocation(followsHeading: true, fallback: .automatic) }
-                } label: {
-                    Image(systemName: "location.north.line.fill")
-                        .font(.title3.weight(.semibold))
-                        .frame(width: 50, height: 50)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .transition(.scale.combined(with: .opacity))
-                .accessibilityLabel("Auf mich zentrieren")
-            }
-        }
-        .animation(.snappy, value: camera.followsUserLocation)
-    }
-
-    private var topBar: some View {
-        HStack {
+    /// Schwebende Knöpfe rechts: Übersicht/Folgen und Ansagen.
+    private func controlColumn(_ journey: Journey) -> some View {
+        let following = camera.followsUserLocation
+        let voice = model.settings.voiceWalking
+        return VStack(spacing: 0) {
             Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.headline)
-                    .frame(width: 40, height: 40)
-                    .glassEffect(.regular.interactive(), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Minimieren")
-            Spacer()
-            if let journey = model.navJourney {
-                Button {
-                    withAnimation(.smooth) { camera = .fitting(journey.allPoints) }
-                } label: {
-                    Image(systemName: "map")
-                        .font(.headline)
-                        .frame(width: 40, height: 40)
-                        .glassEffect(.regular.interactive(), in: Circle())
+                if following {
+                    overview = true
+                    withAnimation(.smooth(duration: 0.6)) { camera = .fitting(journey.allPoints) }
+                } else {
+                    overview = false
+                    follow(animated: true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Ganze Route zeigen")
+            } label: {
+                Image(systemName: following ? "point.topleft.down.to.point.bottomright.curvepath" : "location.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 48, height: 48)
+                    .contentTransition(.symbolEffect(.replace))
             }
+            .accessibilityLabel(following ? "Ganze Route zeigen" : "Mir folgen")
+            Divider().frame(width: 30)
+            Button {
+                model.settings.voiceWalking.toggle()
+                if model.settings.voiceWalking {
+                    model.speech.speak("Sprachansagen an.")
+                } else {
+                    model.speech.stop()
+                }
+            } label: {
+                Image(systemName: voice ? (SpeechService.headphoneName != nil ? "airpods" : "speaker.wave.2.fill") : "speaker.slash.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(voice ? Palette.accent : .primary)
+                    .frame(width: 48, height: 48)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .accessibilityLabel(voice ? "Ansagen ausschalten" : "Ansagen einschalten")
         }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .animation(.snappy, value: following)
     }
 
     // MARK: Unten
@@ -134,7 +152,7 @@ struct LiveNavigationView: View {
                 .fill(Color.white.opacity(0.25))
                 .frame(width: 38, height: 5)
                 .padding(.top, 8)
-                .padding(.bottom, 6)
+                .padding(.bottom, 8)
 
             TimelineView(.periodic(from: .now, by: 10)) { context in
                 arrivalRow(journey, now: context.date)
@@ -146,19 +164,16 @@ struct LiveNavigationView: View {
                     JourneyTimeline(journey: journey, currentLeg: model.navState?.legIndex, state: model.navState, guide: model.walkGuide)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                    controls
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 12)
                 }
                 .scrollIndicators(.hidden)
-                .frame(maxHeight: 430)
+                .frame(maxHeight: 380)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                controls
-                    .padding(.horizontal, 18)
-                    .padding(.top, 10)
-                    .padding(.bottom, 14)
             }
+
+            controls
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity)
         .background(
@@ -167,10 +182,10 @@ struct LiveNavigationView: View {
                 .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Surface.stroke))
                 .shadow(color: .black.opacity(0.6), radius: 20, y: -4)
         )
-        .offset(y: max(-40, min(80, drag)))
+        .offset(y: max(-30, min(60, drag)))
         .gesture(
             DragGesture()
-                .updating($drag) { value, state, _ in state = value.translation.height * 0.4 }
+                .updating($drag) { value, state, _ in state = value.translation.height * 0.35 }
                 .onEnded { value in
                     withAnimation(.spring(duration: 0.4)) {
                         if value.translation.height < -30 { expanded = true }
@@ -179,7 +194,7 @@ struct LiveNavigationView: View {
                 }
         )
         .onTapGesture {
-            if !expanded { withAnimation(.spring(duration: 0.4)) { expanded = true } }
+            withAnimation(.spring(duration: 0.4)) { expanded.toggle() }
         }
         .padding(.bottom, 4)
     }
@@ -188,34 +203,43 @@ struct LiveNavigationView: View {
         let arrival = model.navState?.arrivalETA ?? journey.arrival ?? now
         let remaining = max(0, arrival.timeIntervalSince(now))
         let delay = journey.plannedArrival.map { Int((arrival.timeIntervalSince($0) / 60).rounded()) } ?? 0
-        return VStack(spacing: 10) {
-            HStack(alignment: .lastTextBaseline) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(Formatting.clock(arrival))
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .foregroundStyle(delay >= 2 ? Palette.delay : (journey.isRealtime ? Palette.live : .primary))
-                    Text("Ankunft" + (delay != 0 ? " (\(delay > 0 ? "+" : "")\(delay))" : ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        let arrivalColor: Color = delay >= 2 ? Palette.delay : (journey.isRealtime ? Palette.live : .primary)
+        return VStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 0) {
+                stat(Formatting.clock(arrival), "Ankunft" + (delay != 0 ? " \(delay > 0 ? "+" : "")\(delay)" : ""), color: arrivalColor)
                 Spacer()
-                stat(JourneyCard.durationText(remaining), "Dauer")
+                stat(JourneyCard.durationText(remaining), "noch")
                 Spacer()
-                stat(journey.destinationName, "Ziel")
-                    .frame(maxWidth: 120)
+                stat(remainingStops(journey), "Umstiege")
             }
             ProgressView(value: model.navState?.progress ?? 0)
                 .tint(Palette.accent)
                 .animation(.smooth, value: model.navState?.progress)
+            HStack(spacing: 6) {
+                Image(systemName: "flag.checkered")
+                Text(model.navigation?.destination.name ?? journey.destinationName).lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.up")
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+                Text(expanded ? "Weniger" : "Zeitstrahl")
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
         }
     }
 
-    private func stat(_ value: String, _ label: String) -> some View {
-        VStack(spacing: 0) {
+    private func remainingStops(_ journey: Journey) -> String {
+        let index = model.navState?.legIndex ?? 0
+        let transit = journey.legs.enumerated().filter { $0.offset >= index && !$0.element.isWalk }.count
+        return "\(max(0, transit - 1))"
+    }
+
+    private func stat(_ value: String, _ label: String, color: Color = .primary) -> some View {
+        VStack(alignment: .center, spacing: 0) {
             Text(value)
-                .font(.headline)
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .contentTransition(.numericText())
@@ -224,52 +248,44 @@ struct LiveNavigationView: View {
     }
 
     private var controls: some View {
-        @Bindable var model = model
-        let headphones = SpeechService.headphoneName
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Button {
-                model.settings.voiceWalking.toggle()
-                if model.settings.voiceWalking {
-                    model.speech.speak("Sprachansagen an.")
-                } else {
-                    model.speech.stop()
-                }
+                dismiss()
             } label: {
-                Label(
-                    model.settings.voiceWalking ? "Ansagen an" : "Ansagen aus",
-                    systemImage: model.settings.voiceWalking ? (headphones != nil ? "airpods" : "speaker.wave.2.fill") : "speaker.slash.fill"
-                )
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(Capsule().fill(Color.white.opacity(model.settings.voiceWalking ? 0.16 : 0.07)))
+                Image(systemName: "chevron.down")
+                    .font(.headline)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
             }
             .buttonStyle(.pressable)
+            .accessibilityLabel("Minimieren")
 
             Button {
                 Task { await model.searchAlternatives(automatic: false); model.showAlternatives = true }
             } label: {
-                Label("Alternativen", systemImage: "arrow.triangle.branch")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Capsule().fill(Color.white.opacity(0.07)))
+                HStack(spacing: 6) {
+                    if model.navAlternativesLoading { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.triangle.branch") }
+                    Text("Alternativen")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
             }
             .buttonStyle(.pressable)
 
             Button {
                 confirmEnd = true
             } label: {
-                Image(systemName: "xmark")
+                Text("Ende")
                     .font(.headline)
                     .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(Circle().fill(Palette.cancel))
+                    .frame(width: 80, height: 46)
+                    .background(Capsule().fill(Palette.cancel))
             }
             .buttonStyle(.pressable)
             .accessibilityLabel("Navigation beenden")
         }
-        .labelStyle(CompactLabelStyle())
     }
 }
 
@@ -297,9 +313,9 @@ struct InstructionCard: View {
     }
 
     private func tint(journey: Journey, state: NavState) -> Color {
-        guard let leg = journey.legs[safe: state.legIndex], state.phase != .arrived else { return Palette.live.opacity(0.9) }
-        if leg.isWalk { return Color(red: 0.08, green: 0.42, blue: 0.30) }
-        return leg.mode.tint.mix(with: .black, by: 0.25)
+        guard let leg = journey.legs[safe: state.legIndex], state.phase != .arrived else { return Palette.live.mix(with: .black, by: 0.3) }
+        if leg.isWalk { return Color(red: 0.07, green: 0.40, blue: 0.30) }
+        return leg.mode.tint.mix(with: .black, by: 0.3)
     }
 
     @ViewBuilder
@@ -317,31 +333,57 @@ struct InstructionCard: View {
         }
     }
 
-    private func walking(_ leg: TripLeg, journey: Journey, state: NavState, now: Date) -> some View {
-        let guide = model.walkGuide
-        let instruction = state.nextInstruction.flatMap { index in guide?.instructions[safe: index] }
-        let distance = state.instructionDistance ?? state.legRemaining
-        let next = journey.legs[safe: state.legIndex + 1]
-        var then: String?
-        if let next, !next.isWalk, let departure = next.departure {
-            then = "\(next.badgeLine) \(Formatting.countdown(departure, from: now))" + (next.origin.platform.map { " · \(next.mode.platformWord) \($0)" } ?? "")
-        } else if let remaining = state.legRemaining {
-            then = "Noch \(DistanceText.short(remaining)) bis \(leg.destination.name)"
-        }
-        return row(
-            symbol: instruction?.symbol ?? "figure.walk",
-            big: distance.map(DistanceText.short) ?? "\(leg.walkMinutes) Min",
-            text: instruction?.text ?? "Zu Fuß zu \(leg.destination.name)",
-            then: then,
-            badge: state.offRoute ? "Neue Route …" : nil
-        )
+    private static func inText(_ date: Date, now: Date) -> String {
+        let value = Formatting.countdown(date, from: now)
+        return value == "jetzt" || value == "weg" || value.contains(":") ? value : "in \(value)"
     }
+
+    // MARK: Zu Fuß
+
+    @ViewBuilder
+    private func walking(_ leg: TripLeg, journey: Journey, state: NavState, now: Date) -> some View {
+        let guide = model.walkGuide?.legIndex == state.legIndex ? model.walkGuide : nil
+        let next = journey.legs[safe: state.legIndex + 1]
+        let nextChip: String? = {
+            guard let next, !next.isWalk, let departure = next.departure else { return nil }
+            return "\(next.badgeLine) \(Self.inText(departure, now: now))" + (next.origin.platform.map { " · \(next.mode.platformWord) \($0)" } ?? "")
+        }()
+
+        if let leaveAt = state.leaveAt, leaveAt > now.addingTimeInterval(60), state.legProgress < 0.1 {
+            // Noch Zeit: Wann muss ich los?
+            row(
+                symbol: "figure.walk.departure",
+                big: "Losgehen \(Self.inText(leaveAt, now: now))",
+                text: "\(leg.walkMinutes) Min zu Fuß zu \(leg.destination.name) · um \(Formatting.clock(leaveAt))",
+                then: nextChip
+            )
+        } else if let index = state.nextInstruction, let instruction = guide?.instructions[safe: index] {
+            let following = state.followingInstruction.flatMap { guide?.instructions[safe: $0] }
+            row(
+                symbol: instruction.symbol,
+                big: state.instructionDistance.map(DistanceText.short) ?? "",
+                text: instruction.text,
+                then: following.map { "Dann: \($0.text)" } ?? nextChip,
+                badge: state.offRoute ? "Route wird neu berechnet …" : (state.hasLocation ? nil : "Standort aus – Anweisungen ohne Position")
+            )
+        } else {
+            row(
+                symbol: "figure.walk",
+                big: state.legRemaining.map(DistanceText.short) ?? "\(leg.walkMinutes) Min",
+                text: "Zu Fuß zu \(leg.destination.name)",
+                then: nextChip,
+                badge: state.hasLocation ? nil : "Standort aus – nach Fahrplan"
+            )
+        }
+    }
+
+    // MARK: An der Haltestelle
 
     private func waiting(_ leg: TripLeg, state: NavState, now: Date) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 LineBadge(line: leg.badgeLine, mode: leg.mode, size: .large)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(leg.direction ?? leg.destination.name)
                         .font(.title3.weight(.bold))
                         .lineLimit(1)
@@ -358,43 +400,63 @@ struct InstructionCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            HStack(alignment: .firstTextBaseline) {
-                if let departure = leg.departure {
-                    Text(leg.isCancelled ? "Fällt aus" : Formatting.countdown(departure, from: now))
+
+            if leg.isCancelled {
+                Text("Fällt aus")
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+            } else if state.departurePassed {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Abfahrt vorbei")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                    Text("Es wurde keine Fahrt erkannt. Bist du eingestiegen?")
+                        .font(.subheadline)
+                        .opacity(0.9)
+                    HStack(spacing: 8) {
+                        cardButton("Eingestiegen", symbol: "checkmark") { model.confirmBoarded() }
+                        cardButton("Alternativen", symbol: "arrow.triangle.branch") {
+                            Task { await model.searchAlternatives(automatic: false); model.showAlternatives = true }
+                        }
+                    }
+                }
+            } else if let departure = leg.departure {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(Formatting.countdown(departure, from: now))
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                    Text(leg.isCancelled ? "" : "Abfahrt \(Formatting.clock(departure))" + (leg.origin.delayMinutes > 0 ? " (+\(leg.origin.delayMinutes))" : ""))
+                    Text("Abfahrt \(Formatting.clock(departure))" + (leg.origin.delayMinutes > 0 ? " (+\(leg.origin.delayMinutes))" : ""))
                         .font(.subheadline)
                         .opacity(0.85)
+                    Spacer()
+                    if departure.timeIntervalSince(now) < 180 {
+                        cardButton("Eingestiegen", symbol: "checkmark") { model.confirmBoarded() }
+                    }
                 }
-                Spacer()
-                Button {
-                    model.confirmBoarded()
-                } label: {
-                    Label("Eingestiegen", systemImage: "checkmark")
-                        .font(.subheadline.weight(.bold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(.white.opacity(0.2)))
-                }
-                .buttonStyle(.pressable)
             }
-            if leg.isRealtime {
-                HStack(spacing: 4) {
+
+            HStack(spacing: 6) {
+                if leg.isRealtime {
                     LiveDot(color: .white)
-                    Text("Echtzeit").font(.caption.weight(.semibold))
+                    Text("Echtzeit")
+                } else {
+                    Image(systemName: "clock")
+                    Text("Fahrplanzeit")
                 }
-                .opacity(0.85)
-            } else {
-                Text("Keine Echtzeit – Fahrplanzeit").font(.caption).opacity(0.75)
+                if let distance = state.legRemaining, distance > 60 {
+                    Text("·")
+                    Text("noch \(DistanceText.short(distance)) bis zur Haltestelle")
+                }
             }
+            .font(.caption.weight(.semibold))
+            .opacity(0.85)
         }
         .foregroundStyle(.white)
     }
 
+    // MARK: Im Fahrzeug
+
     private func riding(_ leg: TripLeg, journey: Journey, state: NavState, now: Date) -> some View {
-        let remainingStops = state.stopsRemaining ?? max(0, leg.stops.count - 1)
+        let remainingStops = state.stopsRemaining ?? max(1, leg.stops.count - 1)
         let eta = state.legETA ?? leg.arrival
         let nextStop = state.nextStopIndex.flatMap { leg.stops[safe: $0] }
         let after = journey.legs[safe: state.legIndex + 1]
@@ -408,12 +470,15 @@ struct InstructionCard: View {
                 then = "Dann \(after.badgeLine)" + (after.origin.platform.map { " · \(after.mode.platformWord) \($0)" } ?? "")
             }
         }
+        let exitNow = eta.map { $0.timeIntervalSince(now) < 45 } ?? false
+        let headline = exitNow && remainingStops <= 1 ? "Jetzt aussteigen" : (remainingStops <= 1 ? "Nächster Halt" : "Noch \(remainingStops) Halte")
+
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 LineBadge(line: leg.badgeLine, mode: leg.mode, size: .regular)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Aussteigen: \(leg.destination.name)")
-                        .font(.title3.weight(.bold))
+                    Text("Ausstieg: \(leg.destination.name)")
+                        .font(.headline)
                         .lineLimit(2)
                         .minimumScaleFactor(0.8)
                     if let nextStop, remainingStops > 1 {
@@ -422,57 +487,83 @@ struct InstructionCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(remainingStops <= 1 ? "Nächster Halt" : "\(remainingStops) Halte")
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(headline)
                     .font(.system(size: 30, weight: .bold, design: .rounded))
                     .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 4)
                 if let eta {
-                    Text("\(Formatting.countdown(eta, from: now)) · \(Formatting.clock(eta))")
-                        .font(.headline)
-                        .monospacedDigit()
-                        .opacity(0.9)
-                }
-                Spacer()
-                if let remaining = state.legRemaining {
-                    Text(DistanceText.short(remaining)).font(.subheadline.weight(.semibold)).opacity(0.85)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(Self.inText(eta, now: now)).font(.headline).monospacedDigit()
+                        Text(Formatting.clock(eta)).font(.caption).monospacedDigit().opacity(0.8)
+                    }
                 }
             }
             ProgressView(value: state.legProgress)
                 .tint(.white)
-            HStack(spacing: 6) {
-                Image(systemName: state.isGPS ? "location.fill" : "clock")
-                Text(state.isGPS ? deltaText(state.scheduleDelta) : "Position nach Fahrplan")
-                if let then {
-                    Text("·")
-                    Text(then).lineLimit(1)
+            if state.awayFromVehicle {
+                HStack(spacing: 8) {
+                    Image(systemName: "location.slash.fill")
+                    Text("Du bist nicht auf der Strecke von \(leg.badgeLine).").lineLimit(2)
+                    Spacer(minLength: 4)
+                    cardButton("Nicht drin", symbol: "xmark") { model.notBoarded() }
                 }
+                .font(.caption.weight(.semibold))
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: state.isGPS ? "location.fill" : "clock")
+                    Text(statusText(state))
+                    if let then {
+                        Text("·")
+                        Text(then).lineLimit(1)
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .opacity(0.85)
             }
-            .font(.caption.weight(.semibold))
-            .opacity(0.85)
         }
         .foregroundStyle(.white)
     }
 
-    private func deltaText(_ delta: TimeInterval?) -> String {
-        guard let delta else { return "GPS live" }
+    private func statusText(_ state: NavState) -> String {
+        guard state.hasLocation else { return "Ohne Standort – nach Fahrplan" }
+        guard state.isGPS else { return "Suche GPS …" }
+        guard let delta = state.scheduleDelta else { return "GPS live" }
         let minutes = Int((delta / 60).rounded())
-        if minutes >= 1 { return "GPS · \(minutes) Min später" }
-        if minutes <= -1 { return "GPS · \(-minutes) Min früher" }
-        return "GPS · pünktlich"
+        if minutes >= 1 { return "\(minutes) Min später als geplant" }
+        if minutes <= -1 { return "\(-minutes) Min früher als geplant" }
+        return "pünktlich"
+    }
+
+    private func cardButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.weight(.bold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(.white.opacity(0.22)))
+        }
+        .buttonStyle(.pressable)
     }
 
     private func row(symbol: String, big: String, text: String, then: String?, badge: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 14) {
                 Image(systemName: symbol)
-                    .font(.system(size: 42, weight: .bold))
-                    .frame(width: 56)
+                    .font(.system(size: 40, weight: .bold))
+                    .frame(width: 54)
                     .contentTransition(.symbolEffect(.replace))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(big)
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
+                    if !big.isEmpty {
+                        Text(big)
+                            .font(.system(size: 30, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .contentTransition(.numericText())
+                    }
                     Text(text)
                         .font(.title3.weight(.semibold))
                         .lineLimit(2)
@@ -481,11 +572,12 @@ struct InstructionCard: View {
                 Spacer(minLength: 0)
             }
             if let badge {
-                Label(badge, systemImage: "arrow.triangle.2.circlepath").font(.caption.weight(.bold))
+                Label(badge, systemImage: "info.circle.fill").font(.caption.weight(.bold)).opacity(0.9)
             }
             if let then {
                 Text(then)
                     .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(Capsule().fill(.black.opacity(0.25)))

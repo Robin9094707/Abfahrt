@@ -10,6 +10,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     enum Precision: Equatable {
         /// Steig-Erkennung, Fahrt-Tracking.
         case navigation
+        /// Navigation: jede Sekunde ein Punkt, auch im Stillstand.
+        case turnByTurn
         /// Losgeh- und Haltestellen-Wecker aus der Ferne.
         case coarse
     }
@@ -93,6 +95,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         case .navigation:
             manager.desiredAccuracy = kCLLocationAccuracyBest
             manager.distanceFilter = 8
+        case .turnByTurn:
+            manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+            manager.distanceFilter = kCLDistanceFilterNone
         case .coarse:
             manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
             manager.distanceFilter = 60

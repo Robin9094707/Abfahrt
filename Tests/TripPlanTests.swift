@@ -8,8 +8,11 @@ final class TripPlanTests: XCTestCase {
        "origin":{"name":"Duisburg, Gallenkampstraße 10","type":"singlehouse","coord":[51.43,6.77],"departureTimePlanned":"2026-12-15T12:00:00Z"},
        "destination":{"name":"Duisburg Hbf","type":"platform","coord":[51.4304,6.7745],"parent":{"id":"de:05112:16032","name":"Duisburg Hbf","type":"stop"},"arrivalTimePlanned":"2026-12-15T12:05:00Z"},
        "transportation":{"product":{"class":100,"name":"footpath"}},
-       "pathDescriptions":[{"turnDirection":"LEFT","manoeuvre":"TURN","name":"Mercatorstraße","distance":120},
-                           {"turnDirection":"STRAIGHT","manoeuvre":"CONTINUE","name":"Fußgängerampel","distance":10}]},
+       "pathDescriptions":[{"turnDirection":"STRAIGHT","manoeuvre":"KEEP","name":"","distance":80,"fromCoordsIndex":0},
+                           {"turnDirection":"LEFT","manoeuvre":"TURN","name":"Mercatorstraße","distance":120,"fromCoordsIndex":3},
+                           {"turnDirection":"STRAIGHT","manoeuvre":"CONTINUE","name":"","distance":5,"fromCoordsIndex":5},
+                           {"turnDirection":"STRAIGHT","manoeuvre":"CONTINUE","name":"Fußgängerampel","distance":10,"fromCoordsIndex":6},
+                           {"turnDirection":"UNKNOWN","manoeuvre":"ENTER","name":"Einstieg Zug ICE 108","distance":0,"fromCoordsIndex":8}]},
       {"duration":1800,"isRealtimeControlled":true,
        "origin":{"name":"Duisburg Hbf","type":"platform","coord":[51.4304,6.7745],
                  "parent":{"id":"de:05112:16032","name":"Duisburg Hbf","type":"stop"},
@@ -37,7 +40,8 @@ final class TripPlanTests: XCTestCase {
         let journey = journeys[0]
         XCTAssertEqual(journey.legs.count, 3)
         XCTAssertTrue(journey.legs[0].isWalk)
-        XCTAssertEqual(journey.legs[0].instructions.map(\.text), ["Links abbiegen auf Mercatorstraße", "Über die Ampel gehen"])
+        XCTAssertEqual(journey.legs[0].instructions.map(\.text), ["Losgehen", "Links abbiegen auf Mercatorstraße", "Über die Ampel gehen"])
+        XCTAssertEqual(journey.legs[0].instructions.map(\.pathIndex), [0, 3, 6])
 
         let ice = journey.legs[1]
         XCTAssertFalse(ice.isWalk)
