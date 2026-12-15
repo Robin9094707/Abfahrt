@@ -5,9 +5,10 @@ import SwiftUI
 struct MapExplorerView: View {
     @Environment(AppModel.self) private var model
 
-    @State private var position: MapCameraPosition = .userLocation(fallback: .region(
+    @State private var position: MapCameraPosition = .region(
         MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 51.4556, longitude: 7.0116), latitudinalMeters: 6_000, longitudinalMeters: 6_000)
-    ))
+    )
+    @State private var centeredOnUser = false
     @State private var stops: [Stop] = []
     @State private var selected: Stop?
     @State private var loadedCenter: GeoPoint?
@@ -28,7 +29,7 @@ struct MapExplorerView: View {
                     }
                 }
             }
-            .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .excludingAll))
+            .mapStyle(.standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .excludingAll))
             .mapControls {
                 MapUserLocationButton()
                 MapCompass()
@@ -56,6 +57,7 @@ struct MapExplorerView: View {
                             }
                         }
                 }
+                .alarmEditorHost()
                 .environment(model)
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
@@ -63,6 +65,13 @@ struct MapExplorerView: View {
             .sensoryFeedback(.selection, trigger: selected?.id)
             .task {
                 if stops.isEmpty { stops = model.nearbyStops }
+                centerOnUser(animated: false)
+            }
+            .onChange(of: model.location.point == nil) { _, missing in
+                if !missing, !centeredOnUser { centerOnUser(animated: true) }
+            }
+            .onChange(of: model.selectedTab) { _, tab in
+                if tab == .map { centerOnUser(animated: true) }
             }
         }
     }
@@ -86,6 +95,24 @@ struct MapExplorerView: View {
         .glassEffect(.regular, in: .capsule)
         .padding(.top, 8)
         .animation(.smooth, value: isLoading)
+    }
+
+    /// Zoomt auf den eigenen Standort (ca. 1,5 km Ausschnitt) und lädt die Haltestellen dort.
+    private func centerOnUser(animated: Bool) {
+        guard let point = model.location.point else {
+            model.location.start()
+            return
+        }
+        centeredOnUser = true
+        let region = MKCoordinateRegion(center: point.clCoordinate, latitudinalMeters: 1_500, longitudinalMeters: 1_500)
+        if animated {
+            withAnimation(.smooth(duration: 0.8)) { position = .region(region) }
+        } else {
+            position = .region(region)
+        }
+        if loadedCenter.map({ $0.distance(to: point) > 400 }) ?? true {
+            Task { await load(around: point, radius: 1_200) }
+        }
     }
 
     private func radius(for region: MKCoordinateRegion) -> Double {

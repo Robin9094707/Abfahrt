@@ -13,12 +13,18 @@ enum AppTab: Hashable {
     case search
 }
 
-/// Live-Board einer Haltestelle.
-struct StopBoard: Equatable {
+/// Live-Board einer Haltestelle. Eigenes Objekt pro Haltestelle, damit ein Update
+/// nur die Ansichten dieser Haltestelle neu zeichnet.
+@MainActor
+@Observable
+final class StopBoard {
     var departures: [Departure] = []
     var updatedAt: Date?
     var isLoading = false
     var error: String?
+
+    /// Platzhalter für Haltestellen ohne geladenes Board. Wird nie verändert.
+    static let empty = StopBoard()
 }
 
 /// Vermuteter Steig, an dem die Person gerade steht.
@@ -43,29 +49,62 @@ enum HerePhase: Equatable {
 final class AppModel {
     // Persistent
     var settings: AppSettings { didSet { SharedStore.settings = settings } }
-    private(set) var favoriteLines: [FavoriteLine]
-    private(set) var favoriteStops: [Stop]
+    var favoriteLines: [FavoriteLine]
+    var favoriteStops: [Stop]
     private(set) var recentStops: [Stop]
-    private(set) var checkIn: CheckIn?
-    private(set) var reminders: [DepartureReminder]
+    var checkIn: CheckIn?
+    var alarms: [SmartAlarm]
 
     // Navigation
     var selectedTab: AppTab = .here
     var presentedStop: Stop?
+    var presentedDeparture: Departure?
     var showTrip = false
     var showSettings = false
+    var showCheckInPicker = false
+    var showAlarmPlanner = false
+    var showMessages = false
+    var alarmDraft: AlarmDraft?
+    /// Anzahl offener Sheets, die selbst Wecker-Editoren zeigen können.
+    var nestedSheets = 0
 
     // Hier
     private(set) var herePhase: HerePhase = .locating
     private(set) var nearbyStops: [Stop] = []
     private(set) var hereStopID: String?
     private(set) var stopPinnedByUser = false
+    @ObservationIgnored private var lastNearbyQuery: (point: GeoPoint, date: Date)?
+
+    /// Boards je Haltestelle. Das Wörterbuch ändert sich nur beim ersten Laden einer Haltestelle.
     private(set) var boards: [String: StopBoard] = [:]
-    private var lastNearbyQuery: (point: GeoPoint, date: Date)?
+
+    // Fahrt (GPS)
+    var tripLive: TripLive?
+    var tripStreet: StreetRoute?
+    @ObservationIgnored var tripSamples: [(date: Date, along: Double)] = []
+    @ObservationIgnored var lastTripActivityUpdate = Date.distantPast
+    @ObservationIgnored var offRouteCount = 0
+
+    // Meldungen & Liniengeometrie
+    private(set) var serviceMessages: [ServiceMessage] = []
+    private(set) var messagesUpdatedAt: Date?
+    private(set) var messagesLoading = false
+    @ObservationIgnored var messagesByLine: [String: [ServiceMessage]] = [:]
+    @ObservationIgnored var messagesByCanonicalLine: [String: [ServiceMessage]] = [:]
+    @ObservationIgnored var messagesByStop: [String: [ServiceMessage]] = [:]
+    @ObservationIgnored var geometryCache: [String: [[GeoPoint]]] = [:]
+
+    // Wecker-Engine
+    @ObservationIgnored var isEvaluatingAlarms = false
+    @ObservationIgnored var needsAlarmEvaluation = false
+    @ObservationIgnored var walkOrigins: [UUID: GeoPoint] = [:]
+    @ObservationIgnored var lastAlarmLocationCheck = Date.distantPast
 
     // Systemzustand
     private(set) var liveActivityIDs: Set<String> = []
     var toast: Toast?
+    @ObservationIgnored private var heartbeat: Task<Void, Never>?
+    @ObservationIgnored private(set) var isActive = false
 
     let location = LocationService()
     let client = VRRClient()
@@ -77,7 +116,7 @@ final class AppModel {
         favoriteStops = SharedStore.favoriteStops
         recentStops = SharedStore.recentStops
         checkIn = SharedStore.checkIn
-        reminders = SharedStore.reminders.filter { $0.eventDate > Date().addingTimeInterval(-3_600) }
+        alarms = SharedStore.alarms.filter { $0.isActive() || ($0.firedAt ?? .distantPast) > Date().addingTimeInterval(-3_600) }
         nearbyStops = SharedStore.nearbyStops
         herePhase = location.isDenied ? .denied : (location.status == .notDetermined ? .needsPermission : .locating)
 
@@ -94,29 +133,71 @@ final class AppModel {
         }
         if let checkIn, checkIn.isFinished { self.checkIn = nil; SharedStore.checkIn = nil }
         liveActivityIDs = LiveActivityService.activeIDs
+        updateBackgroundLocation()
     }
 
     // MARK: Lifecycle
 
     func becameActive() {
+        isActive = true
         if settings.hasOnboarded { location.start() }
         liveActivityIDs = LiveActivityService.activeIDs
         Task {
             await LiveActivityService.endExpired()
             await refreshCheckIn()
             liveActivityIDs = LiveActivityService.activeIDs
+            await evaluateAlarms()
         }
         if let point = location.point { Task { await refreshNearby(around: point, force: false) } }
+        Task { await loadMessages(force: false) }
+        startHeartbeat()
     }
 
     func movedToBackground() {
-        location.stop()
+        isActive = false
+        heartbeat?.cancel()
+        heartbeat = nil
+        updateBackgroundLocation()
+        if !location.isInBackgroundMode { location.stop() }
         scheduleBackgroundRefresh()
     }
 
     func finishOnboarding() {
         settings.hasOnboarded = true
         location.start()
+    }
+
+    /// Regelmäßige Aktualisierung von Fahrt und Weckern, solange die App sichtbar ist.
+    private func startHeartbeat() {
+        heartbeat?.cancel()
+        heartbeat = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, !Task.isCancelled else { return }
+                tick += 1
+                if self.checkIn != nil, tick % 2 == 0 { await self.refreshCheckIn() }
+                await self.evaluateAlarms()
+                if tick % 30 == 0 { await self.loadMessages(force: false) }
+            }
+        }
+    }
+
+    /// Standort im Hintergrund nur, wenn eine Fahrt oder ein Standort-Wecker ihn braucht.
+    func updateBackgroundLocation() {
+        let trip = checkIn != nil && settings.gpsTracking
+        let locationAlarms = alarms.filter { $0.isActive() && $0.usesLocation && $0.kind != .exit }
+        let needed = trip || !locationAlarms.isEmpty
+        location.setBackgroundTracking(needed && location.isAuthorized)
+
+        var precise = trip || isActive
+        if !precise, let point = location.point {
+            precise = locationAlarms.contains { alarm in
+                guard let target = alarm.targetCoordinate else { return false }
+                return point.distance(to: target) < max(2_000, alarm.radius * 3)
+            }
+        }
+        location.setPrecision(precise ? .navigation : .coarse)
     }
 
     // MARK: Hier – Standort & nächste Haltestelle
@@ -130,6 +211,9 @@ final class AppModel {
 
     private func handleLocation(_ location: CLLocation) {
         let point = GeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
+        if checkIn != nil { handleTripLocation(location) }
+        handleAlarmLocation(point)
+        guard isActive else { return }
         if herePhase == .locating || herePhase == .needsPermission || herePhase == .denied { herePhase = .searching }
         updateDistances(from: point)
         Task { await refreshNearby(around: point, force: false) }
@@ -143,7 +227,7 @@ final class AppModel {
         }
         updated.sort { ($0.distance ?? .infinity) < ($1.distance ?? .infinity) }
         if updated.map(\.id) != nearbyStops.map(\.id)
-            || zip(updated, nearbyStops).contains(where: { abs(($0.distance ?? 0) - ($1.distance ?? 0)) > 4 }) {
+            || zip(updated, nearbyStops).contains(where: { abs(($0.distance ?? 0) - ($1.distance ?? 0)) > 10 }) {
             nearbyStops = updated
         }
         if !stopPinnedByUser, let nearest = updated.first, nearest.id != hereStopID,
@@ -199,7 +283,7 @@ final class AppModel {
         let changed = hereStopID != stop.id
         hereStopID = stop.id
         if byUser { stopPinnedByUser = stop.id != nearbyStops.first?.id }
-        if changed || boards[stop.id] == nil {
+        if changed || boards[stop.id]?.updatedAt == nil {
             Task { await loadBoard(for: stop) }
         }
     }
@@ -213,7 +297,7 @@ final class AppModel {
         let stops = nearbyStops.prefix(6).filter { $0.id != hereStopID && boards[$0.id]?.updatedAt == nil }
         await withTaskGroup(of: Void.self) { group in
             for stop in stops {
-                group.addTask { await self.loadBoard(for: stop, limit: 12) }
+                group.addTask { await self.loadBoard(for: stop, limit: 20) }
             }
         }
     }
@@ -221,35 +305,41 @@ final class AppModel {
     // MARK: Boards
 
     func board(for stop: Stop) -> StopBoard {
-        boards[stop.id] ?? StopBoard()
+        boards[stop.id] ?? .empty
+    }
+
+    private func boardObject(for stop: Stop) -> StopBoard {
+        if let board = boards[stop.id] { return board }
+        let board = StopBoard()
+        boards[stop.id] = board
+        return board
     }
 
     func loadBoard(for stop: Stop, limit: Int = 50) async {
-        var board = boards[stop.id] ?? StopBoard()
+        let board = boardObject(for: stop)
         guard !board.isLoading else { return }
         board.isLoading = true
-        boards[stop.id] = board
+        defer { board.isLoading = false }
         do {
             let departures = try await client.departures(for: stop, limit: limit)
-            board.departures = departures
+            if departures != board.departures { board.departures = departures }
             board.updatedAt = .now
-            board.error = nil
+            if board.error != nil { board.error = nil }
             if !departures.isEmpty {
                 SharedStore.saveSnapshot(BoardSnapshot(stop: stop, departures: Array(departures.prefix(20)), updatedAt: .now))
             }
             await LiveActivityService.updateMatching(departures)
+            syncAlarmDepartures(with: departures)
         } catch is CancellationError {
         } catch {
             board.error = error.localizedDescription
             DebugLogger.shared.log("Board \(stop.id) error: \(error)")
         }
-        board.isLoading = false
-        boards[stop.id] = board
     }
 
-    func isBoardStale(_ stop: Stop) -> Bool {
+    func isBoardStale(_ stop: Stop, maxAge: TimeInterval? = nil) -> Bool {
         guard let updated = boards[stop.id]?.updatedAt else { return true }
-        return Date().timeIntervalSince(updated) >= Double(max(15, settings.refreshSeconds))
+        return Date().timeIntervalSince(updated) >= (maxAge ?? Double(max(15, settings.refreshSeconds)))
     }
 
     // MARK: Steig-Erkennung
@@ -294,6 +384,14 @@ final class AppModel {
         boards[departure.stop.id]?.departures.first(where: { $0.id == departure.id }) ?? departure
     }
 
+    /// Nächste Abfahrten derselben Linie in dieselbe Richtung ab derselben Haltestelle.
+    func followingDepartures(like departure: Departure, limit: Int = 4) -> [Departure] {
+        board(for: departure.stop).departures
+            .filter { $0.id != departure.id && $0.time > departure.time.addingTimeInterval(-30) && FavoriteLine(departure: departure).matches($0) }
+            .prefix(limit)
+            .map { $0 }
+    }
+
     // MARK: Favoriten
 
     func isPinned(_ departure: Departure) -> Bool {
@@ -308,20 +406,19 @@ final class AppModel {
             favoriteLines.append(FavoriteLine(departure: departure))
             showToast("\(departure.line) → \(departure.destination) angepinnt", symbol: "pin.fill")
         }
-        SharedStore.favoriteLines = favoriteLines
-        WidgetCenter.shared.reloadAllTimelines()
+        saveFavorites()
         haptic(.success)
     }
 
     func unpin(_ favorite: FavoriteLine) {
         favoriteLines.removeAll { $0.id == favorite.id }
-        SharedStore.favoriteLines = favoriteLines
-        WidgetCenter.shared.reloadAllTimelines()
+        saveFavorites()
     }
 
-    func moveFavoriteLines(from source: IndexSet, to destination: Int) {
-        favoriteLines.move(fromOffsets: source, toOffset: destination)
+    func saveFavorites() {
         SharedStore.favoriteLines = favoriteLines
+        SharedStore.favoriteStops = favoriteStops
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func pinnedLines(at stop: Stop) -> [FavoriteLine] {
@@ -342,8 +439,7 @@ final class AppModel {
             favoriteStops.append(clean)
             showToast("\(stop.name) gemerkt", symbol: "star.fill")
         }
-        SharedStore.favoriteStops = favoriteStops
-        WidgetCenter.shared.reloadAllTimelines()
+        saveFavorites()
         haptic(.success)
     }
 
@@ -370,100 +466,19 @@ final class AppModel {
 
     func refreshMine() async {
         await withTaskGroup(of: Void.self) { group in
-            for stop in myStops {
+            for stop in myStops where isBoardStale(stop) {
                 group.addTask { await self.loadBoard(for: stop, limit: 40) }
             }
         }
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    // MARK: Einchecken
-
-    func startCheckIn(_ departure: Departure, route: [JourneyStop]) async {
-        if let old = checkIn?.exitAlarmID { AlarmService.cancel(old) }
-        let value = CheckIn(departure: departure, route: route, exitStopID: nil, exitAlarmID: nil, checkedInAt: .now)
-        checkIn = value
-        SharedStore.checkIn = value
-        haptic(.success)
-        do {
-            try await LiveActivityService.start(departure: departure, checkIn: value)
-        } catch {
-            DebugLogger.shared.log("Check-in live activity: \(error)")
-        }
-        liveActivityIDs = LiveActivityService.activeIDs
-        WidgetCenter.shared.reloadAllTimelines()
-        showTrip = true
+    /// Kandidaten für Suchvorschläge und Deep Links.
+    var knownStops: [Stop] {
+        nearbyStops + favoriteStops + favoriteLines.map(\.stop) + recentStops
     }
 
-    func setExit(_ stop: JourneyStop?) async {
-        guard var value = checkIn else { return }
-        if let alarm = value.exitAlarmID {
-            AlarmService.cancel(alarm)
-            reminders.removeAll { $0.id == alarm }
-        }
-        value.exitStopID = stop?.id
-        value.exitAlarmID = nil
-        if let stop, let arrival = stop.arrival {
-            let fire = arrival.addingTimeInterval(TimeInterval(-settings.exitAlertMinutes * 60))
-            do {
-                let reminder = try await AlarmService.schedule(
-                    title: "Ausstieg \(stop.name)",
-                    alertTitle: "Gleich aussteigen: \(stop.name)",
-                    subtitle: "\(value.departure.line) → \(value.departure.destination)",
-                    line: value.departure.line,
-                    mode: value.departure.mode,
-                    departureID: value.departure.id,
-                    eventDate: arrival,
-                    fireDate: fire
-                )
-                value.exitAlarmID = reminder.id
-                reminders.append(reminder)
-                showToast("Wecker \(settings.exitAlertMinutes) Min vor \(stop.name)", symbol: "alarm.fill")
-            } catch {
-                showToast(error.localizedDescription, symbol: "exclamationmark.triangle.fill")
-            }
-        }
-        SharedStore.reminders = reminders
-        checkIn = value
-        SharedStore.checkIn = value
-        haptic(.success)
-        await LiveActivityService.update(departure: value.departure, checkIn: value)
-    }
-
-    func checkOut() async {
-        if let alarm = checkIn?.exitAlarmID { AlarmService.cancel(alarm) }
-        let id = checkIn?.departure.id
-        checkIn = nil
-        SharedStore.checkIn = nil
-        showTrip = false
-        await LiveActivityService.end(id)
-        liveActivityIDs = LiveActivityService.activeIDs
-        WidgetCenter.shared.reloadAllTimelines()
-        haptic(.success)
-    }
-
-    func refreshCheckIn() async {
-        guard var value = checkIn else { return }
-        if value.isFinished {
-            await checkOut()
-            return
-        }
-        if let latest = try? await client.departures(for: value.departure.stop, limit: 60)
-            .first(where: { $0.id == value.departure.id }) {
-            value.departure = latest
-        }
-        let freshRoute = await self.route(for: value.departure)
-        if !freshRoute.isEmpty {
-            let exitStopID = value.exitStopID
-            value.route = freshRoute
-            if let exitStopID, !freshRoute.contains(where: { $0.id == exitStopID }) { value.exitStopID = nil }
-        }
-        checkIn = value
-        SharedStore.checkIn = value
-        await LiveActivityService.update(departure: value.departure, checkIn: value)
-    }
-
-    // MARK: Verfolgen & Wecker
+    // MARK: Verfolgen
 
     func isTracking(_ departure: Departure) -> Bool {
         liveActivityIDs.contains(departure.id)
@@ -486,46 +501,16 @@ final class AppModel {
         liveActivityIDs = LiveActivityService.activeIDs
     }
 
-    func reminder(for departure: Departure) -> DepartureReminder? {
-        reminders.first { $0.departureID == departure.id && $0.fireDate > .now && $0.id != checkIn?.exitAlarmID }
-    }
-
-    func scheduleReminder(for departure: Departure, minutes: Int) async {
-        let fire = departure.time.addingTimeInterval(TimeInterval(-minutes * 60))
-        do {
-            let reminder = try await AlarmService.schedule(
-                title: "\(departure.line) → \(departure.destination)",
-                alertTitle: "\(departure.line) fährt in \(minutes) Min",
-                subtitle: [departure.stop.name, departure.platformText].compactMap { $0 }.joined(separator: " · "),
-                line: departure.line,
-                mode: departure.mode,
-                departureID: departure.id,
-                eventDate: departure.time,
-                fireDate: fire
-            )
-            reminders.append(reminder)
-            SharedStore.reminders = reminders
-            settings.reminderLeadMinutes = minutes
-            showToast("Wecker um \(Formatting.clock(fire))", symbol: "alarm.fill")
-            haptic(.success)
-        } catch {
-            showToast(error.localizedDescription, symbol: "exclamationmark.triangle.fill")
-            haptic(.error)
-        }
-    }
-
-    func cancelReminder(_ reminder: DepartureReminder) {
-        AlarmService.cancel(reminder.id)
-        reminders.removeAll { $0.id == reminder.id }
-        SharedStore.reminders = reminders
-        showToast("Wecker gelöscht", symbol: "alarm")
+    func refreshLiveActivityIDs() {
+        liveActivityIDs = LiveActivityService.activeIDs
     }
 
     // MARK: Hintergrund
 
     func scheduleBackgroundRefresh() {
         let request = BGAppRefreshTaskRequest(identifier: "eu.rjuhas.abfahrt.refresh")
-        request.earliestBeginDate = Date(timeIntervalSinceNow: checkIn == nil ? 20 * 60 : 5 * 60)
+        let soon = checkIn != nil || alarms.contains { $0.isActive() }
+        request.earliestBeginDate = Date(timeIntervalSinceNow: soon ? 5 * 60 : 20 * 60)
         try? BGTaskScheduler.shared.submit(request)
     }
 
@@ -537,6 +522,7 @@ final class AppModel {
                 await loadBoard(for: stop)
             }
         }
+        await evaluateAlarms()
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -547,12 +533,11 @@ final class AppModel {
         switch url.host {
         case "trip":
             if checkIn != nil { showTrip = true }
-        case "pinned":
+        case "pinned", "mine":
             selectedTab = .mine
         case "stop":
             let id = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            let candidates: [Stop] = nearbyStops + favoriteStops + favoriteLines.map(\.stop) + recentStops
-            if let stop = candidates.first(where: { $0.id == id }) ?? SharedStore.snapshot(for: id)?.stop {
+            if let stop = knownStops.first(where: { $0.id == id }) ?? SharedStore.snapshot(for: id)?.stop {
                 presentedStop = stop
             }
         case "departure":
@@ -565,16 +550,19 @@ final class AppModel {
     // MARK: Reset
 
     func resetAll() async {
-        for reminder in reminders { AlarmService.cancel(reminder.id) }
+        for alarm in alarms { cancelSystemAlarm(alarm) }
         await LiveActivityService.end()
         SharedStore.resetAll()
         favoriteLines = []
         favoriteStops = []
         recentStops = []
-        reminders = []
+        alarms = []
         checkIn = nil
+        tripLive = nil
+        tripStreet = nil
         settings = .standard
         settings.hasOnboarded = true
+        updateBackgroundLocation()
         WidgetCenter.shared.reloadAllTimelines()
     }
 

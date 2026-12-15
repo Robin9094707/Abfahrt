@@ -16,22 +16,18 @@ enum NotificationService {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
-    static func scheduleFallback(for reminder: DepartureReminder) async {
-        guard reminder.fireDate > .now else { return }
+    /// Plant (oder ersetzt) eine Mitteilung mit fester ID.
+    static func schedule(id: String, title: String, body: String, at date: Date, critical: Bool = false) async {
         let content = UNMutableNotificationContent()
-        content.title = reminder.title
-        content.body = "Um \(Formatting.clock(reminder.eventDate)) Uhr"
+        content.title = title
+        content.body = body
         content.sound = .default
-        content.interruptionLevel = .timeSensitive
-        content.userInfo = ["departureID": reminder.departureID]
+        content.interruptionLevel = critical ? .timeSensitive : .active
+        content.threadIdentifier = "abfahrt"
 
-        let interval = max(1, reminder.fireDate.timeIntervalSinceNow)
+        let interval = max(1, date.timeIntervalSinceNow)
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
-        let request = UNNotificationRequest(
-            identifier: "departure-\(reminder.id.uuidString)",
-            content: content,
-            trigger: trigger
-        )
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         do {
             try await UNUserNotificationCenter.current().add(request)
         } catch {
@@ -39,10 +35,12 @@ enum NotificationService {
         }
     }
 
-    static func cancel(reminderID: UUID) {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(
-            withIdentifiers: ["departure-\(reminderID.uuidString)"]
-        )
+    /// Sofortige, leise Info (z. B. „Wecker wegen Verspätung verschoben“).
+    static func post(id: String, title: String, body: String) async {
+        await schedule(id: id, title: title, body: body, at: .now)
+    }
+
+    static func cancel(ids: [String]) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
     }
 }
-

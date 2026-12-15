@@ -4,6 +4,7 @@ import SwiftUI
 struct MineView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showEditor = false
 
     var body: some View {
         NavigationStack {
@@ -11,9 +12,11 @@ struct MineView: View {
                 AmbientBackground()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        quickActions
                         if let checkIn = model.checkIn {
                             tripCard(checkIn)
                         }
+                        alarmsSection
                         if model.favoriteLines.isEmpty && model.favoriteStops.isEmpty {
                             emptyState
                         } else {
@@ -27,8 +30,17 @@ struct MineView: View {
                 .scrollIndicators(.hidden)
                 .refreshable { await model.refreshMine() }
             }
-            .navigationTitle("Meine Linien")
+            .navigationTitle("Meine")
             .appDestinations()
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Bearbeiten") { showEditor = true }
+                        .disabled(model.favoriteLines.isEmpty && model.favoriteStops.isEmpty && model.alarms.isEmpty)
+                }
+            }
+            .sheet(isPresented: $showEditor) {
+                MineEditor().environment(model)
+            }
         }
         .task {
             while !Task.isCancelled {
@@ -64,8 +76,89 @@ struct MineView: View {
             }
             .padding(16)
         }
-        .buttonStyle(.plain)
-        .glassCard(cornerRadius: 26, tint: checkIn.departure.mode.tint, interactive: true)
+        .buttonStyle(.pressable)
+        .glassCard(cornerRadius: 26, tint: checkIn.departure.mode.tint)
+    }
+
+    // MARK: Schnellzugriff
+
+    private var quickActions: some View {
+        HStack(spacing: 10) {
+            quickAction("Bus planen", symbol: "calendar.badge.clock", tint: Palette.accent) {
+                model.showAlarmPlanner = true
+            }
+            let count = model.relevantMessages.count
+            quickAction(count == 0 ? "Meldungen" : "\(count) Meldungen", symbol: "exclamationmark.bubble.fill", tint: count == 0 ? .secondary : Palette.delay) {
+                model.showMessages = true
+            }
+            quickAction("Hier", symbol: "location.fill", tint: Palette.live) {
+                model.selectedTab = .here
+            }
+        }
+    }
+
+    private func quickAction(_ title: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+        }
+        .buttonStyle(.pressable)
+    }
+
+    // MARK: Wecker
+
+    @ViewBuilder
+    private var alarmsSection: some View {
+        let active = model.activeAlarms.filter { $0.kind != .exit }
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(title: "Wecker", symbol: "alarm.fill", detail: active.isEmpty ? nil : "\(active.count) aktiv")
+            VStack(spacing: 0) {
+                if active.isEmpty {
+                    Text("Stelle einen Wecker für einen bestimmten Bus – Abfahrt berechnet deinen Fußweg, achtet auf Verspätungen und weckt dich rechtzeitig.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                }
+                ForEach(active) { alarm in
+                    Button {
+                        model.alarmDraft = AlarmDraft(alarm: alarm, isNew: false)
+                    } label: {
+                        AlarmRow(alarm: alarm)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            withAnimation(.smooth) { model.deleteAlarm(alarm) }
+                        } label: {
+                            Label("Löschen", systemImage: "trash")
+                        }
+                    }
+                    Divider().opacity(0.4)
+                }
+                Button {
+                    model.showAlarmPlanner = true
+                } label: {
+                    Label("Neuen Wecker planen", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.accent)
+            }
+            .cardPadding()
+            .glassCard()
+        }
     }
 
     // MARK: Angepinnte Linien
@@ -108,9 +201,6 @@ struct MineView: View {
                     }
                     .cardPadding()
                     .glassCard()
-                    .scrollTransition(.animated.threshold(.visible(0.2))) { view, phase in
-                        view.opacity(phase.isIdentity ? 1 : 0.5).scaleEffect(phase.isIdentity ? 1 : 0.97)
-                    }
                 }
             }
         }
@@ -152,7 +242,7 @@ struct MineView: View {
                     NavigationLink(value: stop) {
                         StopPreviewCard(stop: liveStop(stop))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     .contextMenu {
                         Button(role: .destructive) {
                             model.toggleFavorite(stop)
@@ -201,5 +291,71 @@ struct MineView: View {
             copy.distance = point.distance(to: coordinate)
         }
         return copy
+    }
+}
+
+// MARK: - Bearbeiten
+
+/// Alles an einem Ort bearbeiten: Reihenfolge, Löschen.
+struct MineEditor: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !model.alarms.isEmpty {
+                    Section("Wecker") {
+                        ForEach(model.alarms.sorted { ($0.fireDate ?? .distantFuture) < ($1.fireDate ?? .distantFuture) }) { alarm in
+                            AlarmRow(alarm: alarm)
+                        }
+                        .onDelete { offsets in
+                            let sorted = model.alarms.sorted { ($0.fireDate ?? .distantFuture) < ($1.fireDate ?? .distantFuture) }
+                            for index in offsets { model.deleteAlarm(sorted[index], silent: true) }
+                        }
+                        if model.alarms.contains(where: { !$0.isActive() }) {
+                            Button("Erledigte Wecker entfernen") { model.clearFiredAlarms() }
+                        }
+                    }
+                }
+                if !model.favoriteLines.isEmpty {
+                    Section("Angepinnte Linien") {
+                        ForEach(model.favoriteLines) { favorite in
+                            HStack(spacing: 10) {
+                                LineBadge(line: favorite.line, mode: favorite.mode, size: .small)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("→ \(favorite.destination)").font(.subheadline.weight(.semibold))
+                                    Text(favorite.stop.name).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .onDelete { model.favoriteLines.remove(atOffsets: $0); model.saveFavorites() }
+                        .onMove { model.favoriteLines.move(fromOffsets: $0, toOffset: $1); model.saveFavorites() }
+                    }
+                }
+                if !model.favoriteStops.isEmpty {
+                    Section("Haltestellen") {
+                        ForEach(model.favoriteStops) { stop in
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(stop.name).font(.subheadline.weight(.semibold))
+                                if let subtitle = stop.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                        .onDelete { model.favoriteStops.remove(atOffsets: $0); model.saveFavorites() }
+                        .onMove { model.favoriteStops.move(fromOffsets: $0, toOffset: $1); model.saveFavorites() }
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .scrollContentBackground(.hidden)
+            .background(Color.black)
+            .navigationTitle("Bearbeiten")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { dismiss() }
+                }
+            }
+        }
     }
 }

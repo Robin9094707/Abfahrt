@@ -13,6 +13,7 @@ struct StopView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     StopHeader(stop: liveStop)
+                    StopMessagesBanner(stop: stop)
                     StopMiniMap(stop: liveStop)
                     BoardSection(stop: stop)
                 }
@@ -86,7 +87,7 @@ struct StopMiniMap: View {
                     }
                 }
             }
-            .mapStyle(.standard(pointsOfInterest: .excludingAll))
+            .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
             .frame(height: 190)
             .clipShape(.rect(cornerRadius: 26, style: .continuous))
             .overlay(alignment: .bottomLeading) {

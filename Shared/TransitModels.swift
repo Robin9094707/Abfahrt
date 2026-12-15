@@ -487,8 +487,15 @@ struct SmartAlarm: Identifiable, Codable, Hashable, Sendable {
 
     func isActive(at now: Date = .now) -> Bool {
         guard firedAt == nil else { return false }
-        if let eventDate { return eventDate > now.addingTimeInterval(-5 * 60) }
-        return createdAt > now.addingTimeInterval(-12 * 3_600)
+        switch kind {
+        case .departure, .leave:
+            guard let eventDate else { return false }
+            return eventDate > now.addingTimeInterval(-5 * 60)
+        case .exit:
+            return createdAt > now.addingTimeInterval(-6 * 3_600)
+        case .arrival:
+            return createdAt > now.addingTimeInterval(-24 * 3_600)
+        }
     }
 }
 

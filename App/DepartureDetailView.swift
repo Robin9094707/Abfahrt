@@ -9,6 +9,7 @@ struct DepartureDetailView: View {
     @State private var loadingRoute = true
     @State private var walkTarget: WalkTarget?
     @State private var checkingIn = false
+    @State private var street: StreetRoute?
 
     init(departure: Departure) {
         initial = departure
@@ -29,9 +30,10 @@ struct DepartureDetailView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     hero
                     actions
-                    if !departure.messages.isEmpty { messages }
+                    if !allMessages.isEmpty { messages }
                     mapCard
                     timeline
+                    following
                     facts
                 }
                 .padding(.horizontal, 16)
@@ -140,7 +142,7 @@ struct DepartureDetailView: View {
                                 .font(.headline)
                                 .frame(width: 30, height: 30)
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.circle)
                         .tint(Palette.accent)
                         .accessibilityLabel("Zum Steig navigieren")
@@ -149,7 +151,7 @@ struct DepartureDetailView: View {
             }
         }
         .padding(18)
-        .glassCard(cornerRadius: 30, tint: departure.mode.tint)
+        .glassCard(cornerRadius: 26, tint: departure.mode.tint)
     }
 
     @ViewBuilder
@@ -208,11 +210,17 @@ struct DepartureDetailView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
             .tint(departure.mode.tint)
             .disabled(departure.isCancelled || checkingIn)
 
-            GlassEffectContainer(spacing: 10) {
+            Text(departure.realtimeExplanation)
+                .font(.caption)
+                .foregroundStyle(departure.isRealtime ? departure.statusColor : .secondary)
+                .frame(maxWidth: .infinity)
+
+            Group {
                 HStack(spacing: 10) {
                     actionButton(
                         title: model.isPinned(departure) ? "Angepinnt" : "Anpinnen",
@@ -256,69 +264,93 @@ struct DepartureDetailView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
         }
-        .buttonStyle(.plain)
-        .glassEffect(
-            active ? Glass.regular.tint(Palette.accent).interactive() : Glass.regular.interactive(),
-            in: .rect(cornerRadius: 20, style: .continuous)
+        .buttonStyle(.pressable)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(active ? AnyShapeStyle(Palette.accent.gradient) : AnyShapeStyle(Surface.card))
         )
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Surface.stroke, lineWidth: 0.5))
     }
 
     private var reminderMenu: some View {
-        let reminder = model.reminder(for: departure)
+        let existing = model.departureAlarms(for: departure)
         return Menu {
-            if let reminder {
-                Button(role: .destructive) {
-                    model.cancelReminder(reminder)
+            ForEach(existing) { alarm in
+                Button {
+                    model.alarmDraft = AlarmDraft(alarm: alarm, isNew: false)
                 } label: {
-                    Label("Wecker um \(Formatting.clock(reminder.fireDate)) löschen", systemImage: "alarm")
+                    Label("\(alarm.kindTitle) · \(alarm.fireDate.map(Formatting.clock) ?? "–")", systemImage: alarm.symbol)
                 }
-            } else {
-                ForEach([1, 2, 3, 5, 10, 15], id: \.self) { minutes in
-                    Button {
-                        Task { await model.scheduleReminder(for: departure, minutes: minutes) }
-                    } label: {
-                        Label("\(minutes) Min vorher", systemImage: "alarm")
-                    }
-                    .disabled(departure.time.addingTimeInterval(TimeInterval(-minutes * 60)) < .now.addingTimeInterval(10))
-                }
+            }
+            Button {
+                model.alarmDraft = model.draftAlarm(kind: .departure, departure: departure)
+            } label: {
+                Label("Vor Abfahrt wecken", systemImage: "alarm")
+            }
+            Button {
+                model.alarmDraft = model.draftAlarm(kind: .leave, departure: departure)
+            } label: {
+                Label("Wecken, wenn ich losgehen muss", systemImage: "figure.walk.departure")
             }
         } label: {
             VStack(spacing: 5) {
-                Image(systemName: reminder == nil ? "alarm" : "alarm.fill")
+                Image(systemName: existing.isEmpty ? "alarm" : "alarm.fill")
                     .font(.title3)
                     .contentTransition(.symbolEffect(.replace))
-                Text(reminder.map { "\(Formatting.clock($0.fireDate))" } ?? "Wecker")
+                Text(existing.first?.fireDate.map(Formatting.clock) ?? "Wecker")
                     .font(.caption.weight(.semibold))
             }
-            .foregroundStyle(reminder != nil ? Color.white : Color.primary)
+            .foregroundStyle(existing.isEmpty ? Color.primary : Color.white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(existing.isEmpty ? AnyShapeStyle(Surface.card) : AnyShapeStyle(Palette.accent.gradient))
+            )
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Surface.stroke, lineWidth: 0.5))
         }
-        .glassEffect(
-            reminder != nil ? Glass.regular.tint(Palette.accent).interactive() : Glass.regular.interactive(),
-            in: .rect(cornerRadius: 20, style: .continuous)
-        )
         .disabled(departure.isCancelled)
     }
 
     // MARK: Hinweise
 
+    private var allMessages: [ServiceMessage] {
+        var seen = Set<String>()
+        return (departure.messages + model.messages(for: departure)).filter { seen.insert($0.id).inserted }
+    }
+
     private var messages: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Hinweise", systemImage: "exclamationmark.triangle.fill")
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Hinweise & Störungen", systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
                 .foregroundStyle(Palette.delay)
-            ForEach(departure.messages) { message in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(message.title).font(.subheadline.weight(.semibold))
-                    if let detail = message.detail {
-                        Text(detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+            ForEach(allMessages.prefix(8)) { message in
+                MessageRow(message: message)
+                if message.id != allMessages.prefix(8).last?.id { Divider().opacity(0.4) }
             }
         }
         .cardPadding()
         .glassCard(tint: Palette.delay)
+    }
+
+    // MARK: Weitere Fahrten
+
+    @ViewBuilder
+    private var following: some View {
+        let next = model.followingDepartures(like: departure, limit: 4)
+        if !next.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                SectionTitle(title: "Danach", symbol: "clock.arrow.circlepath", detail: "\(departure.line) → \(departure.destination)")
+                ForEach(next) { other in
+                    NavigationLink(value: other) {
+                        DepartureRow(departure: other)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .cardPadding()
+            .glassCard()
+        }
     }
 
     // MARK: Karte & Verlauf
@@ -330,12 +362,13 @@ struct DepartureDetailView: View {
                 route: route,
                 mode: departure.mode,
                 boardingIndex: boardingIndex,
-                platformCoordinate: departure.platform?.coordinate
+                platformCoordinate: departure.platform?.coordinate,
+                street: street
             )
             .frame(height: 280)
             .clipShape(.rect(cornerRadius: 28, style: .continuous))
             .overlay(alignment: .topLeading) {
-                Label("Live-Position geschätzt", systemImage: "location.north.line.fill")
+                Label(street?.streetLegCount ?? 0 > 0 ? "Straßenverlauf · Position geschätzt" : "Position geschätzt", systemImage: "location.north.line.fill")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -399,5 +432,10 @@ struct DepartureDetailView: View {
             if !fresh.isEmpty { route = fresh }
             loadingRoute = false
         }
+        if street == nil || street?.stopAlong.count != route.count, !route.isEmpty {
+            let built = await model.streetRoute(for: departure, route: route)
+            withAnimation(.smooth) { street = built }
+        }
+        if model.messagesUpdatedAt == nil { await model.loadMessages(force: false) }
     }
 }

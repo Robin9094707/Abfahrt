@@ -35,13 +35,43 @@ struct SettingsView: View {
                     Text("Der VRR liefert für viele Haltestellen die genaue Position jedes Steigs. Abfahrt vergleicht sie mit deinem Standort und zeigt die Busse an deinem Steig zuerst.")
                 }
 
-                Section("Wecker & Fahrt") {
+                Section {
+                    Toggle(isOn: $model.settings.gpsTracking) {
+                        Label("Fahrt per GPS verfolgen", systemImage: "location.north.line.fill")
+                    }
                     Stepper(value: $model.settings.exitAlertMinutes, in: 1...10) {
                         Label("Ausstieg: \(model.settings.exitAlertMinutes) Min vorher", systemImage: "bell.badge")
+                    }
+                } header: {
+                    Text("Fahrt")
+                } footer: {
+                    Text("Nach dem Einchecken erkennt Abfahrt per GPS, ob du im Bus sitzt, welcher Halt als Nächstes kommt und ob der Bus schneller oder langsamer als geplant ist. Der Ausstiegs-Wecker wird laufend nachgeführt.")
+                }
+
+                Section {
+                    Stepper(value: $model.settings.reminderLeadMinutes, in: 1...30) {
+                        Label("Vor Abfahrt: \(model.settings.reminderLeadMinutes) Min", systemImage: "alarm")
+                    }
+                    Stepper(value: $model.settings.leaveBufferMinutes, in: 0...30) {
+                        Label("Puffer zum Losgehen: \(model.settings.leaveBufferMinutes) Min", systemImage: "figure.walk.departure")
+                    }
+                    Stepper(value: $model.settings.preWarnMinutes, in: 0...60, step: 5) {
+                        Label(model.settings.preWarnMinutes == 0 ? "Vorwarnung: aus" : "Vorwarnung: \(model.settings.preWarnMinutes) Min vorher", systemImage: "bell")
+                    }
+                    Picker(selection: $model.settings.arrivalRadius) {
+                        ForEach([300.0, 500, 600, 800, 1_000, 1_500, 2_000], id: \.self) { value in
+                            Text(Formatting.distance(value)).tag(value)
+                        }
+                    } label: {
+                        Label("Haltestellen-Wecker", systemImage: "mappin.and.ellipse")
                     }
                     Toggle(isOn: $model.settings.hapticsEnabled) {
                         Label("Haptisches Feedback", systemImage: "hand.tap")
                     }
+                } header: {
+                    Text("Wecker – Standardwerte")
+                } footer: {
+                    Text("Alle Wecker nutzen AlarmKit und klingeln auch im Stumm-Modus. Verspätungen und Verfrühungen werden automatisch übernommen.")
                 }
 
                 Section("Berechtigungen") {
@@ -62,12 +92,16 @@ struct SettingsView: View {
                         .font(.subheadline)
                     Label("„Meine Linien“-Widget zeigt deine angepinnten Linien", systemImage: "pin")
                         .font(.subheadline)
+                    Label("Live-Aktivität zeigt deine Fahrt auf dem Sperrbildschirm", systemImage: "iphone.gen3.radiowaves.left.and.right")
+                        .font(.subheadline)
                 } header: {
                     Text("Widgets")
                 }
 
                 Section {
                     LabeledContent("Datenquelle", value: "VRR OpenService")
+                    LabeledContent("Schnittstellen", value: "Abfahrten, Fahrtverlauf, Umkreis, Suche, Linienverlauf, Verkehrsinfo")
+                        .font(.footnote)
                     LabeledContent("Server", value: "keiner nötig")
                     LabeledContent("Version", value: appVersion)
                     ShareLink(item: DebugLogger.shared.logURL) {
@@ -84,7 +118,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(AmbientBackground())
+            .background(Color.black)
             .navigationTitle("Einstellungen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

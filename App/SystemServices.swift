@@ -21,45 +21,65 @@ enum ServiceError: LocalizedError {
 
 @MainActor
 enum AlarmService {
+    static var isAuthorized: Bool { AlarmManager.shared.authorizationState == .authorized }
+
+    /// Fragt einmalig nach der Wecker-Erlaubnis.
+    static func authorize() async -> Bool {
+        var state = AlarmManager.shared.authorizationState
+        if state == .notDetermined {
+            state = (try? await AlarmManager.shared.requestAuthorization()) ?? .denied
+        }
+        return state == .authorized
+    }
+
+    /// Plant einen Systemwecker. Liegt `fireDate` in der Vergangenheit, klingelt er sofort.
+    /// Ohne AlarmKit-Erlaubnis wird eine zeitkritische Mitteilung als Ersatz geplant.
+    @discardableResult
     static func schedule(
         title: String,
         alertTitle: String,
         subtitle: String,
         line: String,
         mode: TransitMode,
-        departureID: String,
         eventDate: Date,
         fireDate: Date
-    ) async throws -> DepartureReminder {
-        var state = AlarmManager.shared.authorizationState
-        if state == .notDetermined {
-            state = (try? await AlarmManager.shared.requestAuthorization()) ?? .denied
-        }
-        guard state == .authorized else { throw ServiceError.alarmDenied }
-        let seconds = fireDate.timeIntervalSinceNow
-        guard seconds > 5 else { throw ServiceError.tooSoon }
-
+    ) async throws -> UUID {
         let id = UUID()
-        let metadata = DepartureAlarmMetadata(line: line, title: title, subtitle: subtitle, eventDate: eventDate, mode: mode)
-        _ = try await AlarmManager.shared.schedule(
-            id: id,
-            configuration: DepartureAlarmFactory.configuration(
+        let seconds = max(1, fireDate.timeIntervalSinceNow)
+        if await authorize() {
+            let metadata = DepartureAlarmMetadata(line: line, title: title, subtitle: subtitle, eventDate: eventDate, mode: mode)
+            _ = try await AlarmManager.shared.schedule(
                 id: id,
-                metadata: metadata,
-                alertTitle: alertTitle,
-                secondsUntilAlert: seconds
+                configuration: DepartureAlarmFactory.configuration(
+                    id: id,
+                    metadata: metadata,
+                    alertTitle: alertTitle,
+                    secondsUntilAlert: seconds
+                )
             )
-        )
-        let reminder = DepartureReminder(id: id, departureID: departureID, title: alertTitle, fireDate: fireDate, eventDate: eventDate)
-        _ = await NotificationService.requestAuthorization()
-        await NotificationService.scheduleFallback(for: reminder)
-        DebugLogger.shared.log("Alarm \(id) for \(line) at \(fireDate)")
-        return reminder
+            DebugLogger.shared.log("Alarm \(id) for \(line) in \(Int(seconds)) s")
+        } else {
+            guard await NotificationService.requestAuthorization() else { throw ServiceError.alarmDenied }
+            await NotificationService.schedule(
+                id: "alarm-\(id.uuidString)",
+                title: alertTitle,
+                body: subtitle,
+                at: fireDate,
+                critical: true
+            )
+        }
+        return id
     }
 
-    static func cancel(_ id: UUID) {
+    static func cancel(_ id: UUID?) {
+        guard let id else { return }
         try? AlarmManager.shared.cancel(id: id)
-        NotificationService.cancel(reminderID: id)
+        NotificationService.cancel(ids: ["alarm-\(id.uuidString)"])
+    }
+
+    /// IDs aller Wecker, die AlarmKit gerade kennt.
+    static var scheduledIDs: Set<UUID> {
+        Set(((try? AlarmManager.shared.alarms) ?? []).map(\.id))
     }
 }
 
@@ -71,14 +91,14 @@ enum LiveActivityService {
         Set(Activity<TripActivityAttributes>.activities.map(\.attributes.departureID))
     }
 
-    static func start(departure: Departure, checkIn: CheckIn?) async throws {
+    static func start(departure: Departure, checkIn: CheckIn?, live: TripLive? = nil) async throws {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw ServiceError.liveActivitiesDisabled }
         // Immer nur eine Fahrt begleiten.
         for activity in Activity<TripActivityAttributes>.activities where activity.attributes.departureID != departure.id {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
         let content = ActivityContent(
-            state: state(departure: departure, checkIn: checkIn),
+            state: state(departure: departure, checkIn: checkIn, live: live),
             staleDate: staleDate(departure: departure, checkIn: checkIn)
         )
         if let activity = Activity<TripActivityAttributes>.activities.first(where: { $0.attributes.departureID == departure.id }) {
@@ -95,10 +115,10 @@ enum LiveActivityService {
         }
     }
 
-    static func update(departure: Departure, checkIn: CheckIn?) async {
+    static func update(departure: Departure, checkIn: CheckIn?, live: TripLive? = nil) async {
         for activity in Activity<TripActivityAttributes>.activities where activity.attributes.departureID == departure.id {
             await activity.update(ActivityContent(
-                state: state(departure: departure, checkIn: checkIn),
+                state: state(departure: departure, checkIn: checkIn, live: live),
                 staleDate: staleDate(departure: departure, checkIn: checkIn)
             ))
         }
@@ -136,7 +156,7 @@ enum LiveActivityService {
         (checkIn?.arrivalTime ?? departure.time).addingTimeInterval(15 * 60)
     }
 
-    static func state(departure: Departure, checkIn: CheckIn?) -> TripActivityAttributes.ContentState {
+    static func state(departure: Departure, checkIn: CheckIn?, live: TripLive? = nil) -> TripActivityAttributes.ContentState {
         var state = TripActivityAttributes.ContentState(
             departureTime: departure.time,
             plannedDepartureTime: departure.plannedTime,
@@ -164,6 +184,17 @@ enum LiveActivityService {
             state.targetStopName = checkIn.targetStop?.name
             state.targetTime = checkIn.arrivalTime
             state.progress = progress.overall(from: start, to: target)
+
+            // GPS-Daten haben Vorrang vor dem Fahrplan.
+            if let live, live.phase == .riding {
+                if let next = live.nextIndex, checkIn.route.indices.contains(next), next <= target {
+                    state.nextStopName = checkIn.route[next].name
+                    state.nextStopTime = live.nextStopETA ?? checkIn.route[next].arrival
+                    state.stopsRemaining = target - next + 1
+                }
+                if let eta = live.targetETA { state.targetTime = eta }
+                if let fraction = live.progress { state.progress = fraction }
+            }
         }
         return state
     }

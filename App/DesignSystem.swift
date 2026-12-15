@@ -2,77 +2,92 @@ import SwiftUI
 
 // MARK: - Hintergrund
 
-/// Sanft fließender Farbverlauf hinter dem Liquid Glass.
+/// Tiefschwarzer Hintergrund. Bewusst statisch: nichts wird beim Scrollen neu berechnet.
 struct AmbientBackground: View {
     var tint: Color = Palette.accent
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion)) { context in
-            let t = Float(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3_600))
-            let topX: Float = 0.5 + 0.08 * sin(t * 0.21)
-            let leftY: Float = 0.5 + 0.07 * cos(t * 0.17)
-            let centerX: Float = 0.5 + 0.1 * cos(t * 0.13)
-            let centerY: Float = 0.45 + 0.1 * sin(t * 0.19)
-            let rightY: Float = 0.5 + 0.07 * sin(t * 0.15)
-            let bottomX: Float = 0.5 + 0.08 * cos(t * 0.11)
-            let points: [SIMD2<Float>] = [
-                SIMD2(0, 0), SIMD2(topX, 0), SIMD2(1, 0),
-                SIMD2(0, leftY), SIMD2(centerX, centerY), SIMD2(1, rightY),
-                SIMD2(0, 1), SIMD2(bottomX, 1), SIMD2(1, 1)
-            ]
-            MeshGradient(
-                width: 3,
-                height: 3,
-                points: points,
-                colors: colors
-            )
-        }
-        .ignoresSafeArea()
-    }
-
-    private var colors: [Color] {
-        let base = colorScheme == .dark ? Color(red: 0.03, green: 0.05, blue: 0.09) : Color(red: 0.95, green: 0.97, blue: 0.99)
-        let strength = colorScheme == .dark ? 0.32 : 0.20
-        return [
-            tint.opacity(strength), base, Color.indigo.opacity(strength * 0.8),
-            base, tint.opacity(strength * 0.45), base,
-            Color.teal.opacity(strength * 0.7), base, tint.opacity(strength * 0.6)
-        ]
+        Color.black
+            .overlay(alignment: .top) {
+                // Ein Hauch Farbe ganz oben, damit Schwarz nicht flach wirkt.
+                LinearGradient(colors: [tint.opacity(0.10), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 260)
+                    .allowsHitTesting(false)
+            }
+            .ignoresSafeArea()
     }
 }
 
-// MARK: - Glass
+// MARK: - Flächen
+
+enum Surface {
+    static let card = Color(white: 0.075)
+    static let raised = Color(white: 0.11)
+    static let stroke = Color.white.opacity(0.07)
+}
 
 extension View {
-    /// Liquid-Glass-Karte.
-    func glassCard(cornerRadius: CGFloat = 26, tint: Color? = nil, interactive: Bool = false) -> some View {
-        modifier(GlassCardModifier(cornerRadius: cornerRadius, tint: tint, interactive: interactive))
+    /// Matte, hochwertige Karte auf schwarzem Grund (Name bleibt aus Kompatibilität).
+    func glassCard(cornerRadius: CGFloat = 24, tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(SurfaceCardModifier(cornerRadius: cornerRadius, tint: tint))
     }
 
     func cardPadding() -> some View {
         padding(.horizontal, 16).padding(.vertical, 14)
     }
+
+    /// Kapsel für Filter-Chips und Auswahl.
+    func chipBackground(selected: Bool, tint: Color = Palette.accent) -> some View {
+        background(
+            Capsule().fill(selected ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(Surface.raised))
+        )
+        .overlay(Capsule().strokeBorder(selected ? Color.clear : Surface.stroke, lineWidth: 0.5))
+    }
 }
 
-private struct GlassCardModifier: ViewModifier {
+private struct SurfaceCardModifier: ViewModifier {
     let cornerRadius: CGFloat
     let tint: Color?
-    let interactive: Bool
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(glass, in: .rect(cornerRadius: cornerRadius, style: .continuous))
+            .background {
+                shape.fill(Surface.card)
+                    .overlay {
+                        if let tint {
+                            shape.fill(
+                                LinearGradient(colors: [tint.opacity(0.16), tint.opacity(0.02)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            )
+                        }
+                    }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [(tint ?? .white).opacity(tint == nil ? 0.10 : 0.35), Color.white.opacity(0.03)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.6
+                )
+            }
     }
+}
 
-    private var glass: Glass {
-        var glass = Glass.regular
-        if let tint { glass = glass.tint(tint.opacity(0.18)) }
-        if interactive { glass = glass.interactive() }
-        return glass
+/// Dezenter Druck-Effekt für tippbare Karten.
+struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
     }
+}
+
+extension ButtonStyle where Self == PressableStyle {
+    static var pressable: PressableStyle { PressableStyle() }
 }
 
 // MARK: - Live-Indikator
@@ -133,14 +148,13 @@ struct Countdown: View {
     var font: Font = .title3
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 5)) { context in
+        TimelineView(.periodic(from: .now, by: 10)) { context in
             let minutes = Formatting.minutes(until: date, from: context.date)
             Group {
                 if cancelled {
                     Text("Ausfall").foregroundStyle(Palette.cancel)
                 } else if minutes == 0 {
                     Text("jetzt").foregroundStyle(Palette.live)
-                        .phaseAnimator([1.0, 0.45]) { view, phase in view.opacity(phase) } animation: { _ in .easeInOut(duration: 0.8) }
                 } else if minutes >= 60 {
                     Text(Formatting.clock(date))
                 } else {
@@ -197,7 +211,7 @@ struct PlatformTag: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(
-                Capsule().fill(highlighted ? AnyShapeStyle(Palette.accent.gradient) : AnyShapeStyle(Color.primary.opacity(0.08)))
+                Capsule().fill(highlighted ? AnyShapeStyle(Palette.accent.gradient) : AnyShapeStyle(Color.white.opacity(0.09)))
             )
         }
     }
@@ -269,6 +283,11 @@ struct DepartureRow: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Countdown(date: departure.time, cancelled: departure.isCancelled)
                 HStack(spacing: 4) {
+                    if departure.isRealtime, !departure.isCancelled {
+                        Image(systemName: "dot.radiowaves.right")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(departure.statusColor)
+                    }
                     if departure.isRealtime, departure.delayMinutes != 0, !departure.isCancelled {
                         Text(Formatting.clock(departure.plannedTime))
                             .strikethrough()
@@ -341,17 +360,19 @@ struct StateCard: View {
                 Button(action: action) {
                     Text(actionTitle).font(.headline).frame(maxWidth: .infinity).padding(.vertical, 4)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 .tint(tint)
                 .padding(.top, 4)
             }
             if let secondaryTitle, let secondaryAction {
                 Button(secondaryTitle, action: secondaryAction)
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
             }
         }
         .padding(24)
-        .glassCard(cornerRadius: 30)
+        .glassCard(cornerRadius: 28)
         .onAppear { appeared = true }
     }
 }

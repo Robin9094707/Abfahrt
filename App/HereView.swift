@@ -81,6 +81,8 @@ struct HereView: View {
             if let stop = model.hereStop {
                 StopHeader(stop: stop, isHere: true)
                 if model.nearbyStops.count > 1 { stopSwitcher }
+                if model.checkIn == nil { CheckInPrompt(stop: stop) }
+                StopMessagesBanner(stop: stop)
                 BoardSection(stop: stop)
                     .id(stop.id)
                 nearbyOthers(excluding: stop)
@@ -113,7 +115,7 @@ struct HereView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 30)
-        .glassCard(cornerRadius: 32)
+        .glassCard(cornerRadius: 28)
     }
 
     @ViewBuilder
@@ -127,7 +129,8 @@ struct HereView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
         }
     }
 
@@ -135,8 +138,7 @@ struct HereView: View {
 
     private var stopSwitcher: some View {
         ScrollView(.horizontal) {
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ForEach(model.nearbyStops.prefix(8)) { stop in
                         let selected = stop.id == model.hereStopID
                         Button {
@@ -156,15 +158,18 @@ struct HereView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
                         }
-                        .buttonStyle(.plain)
-                        .glassEffect(
-                            selected ? Glass.regular.tint(Palette.accent).interactive() : Glass.regular.interactive(),
-                            in: .rect(cornerRadius: 18, style: .continuous)
+                        .buttonStyle(.pressable)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(selected ? AnyShapeStyle(Palette.accent.gradient) : AnyShapeStyle(Surface.raised))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(selected ? Color.clear : Surface.stroke, lineWidth: 0.5)
                         )
                     }
                 }
-                .padding(2)
-            }
+                .padding(.vertical, 2)
         }
         .scrollIndicators(.hidden)
         .sensoryFeedback(.selection, trigger: model.hereStopID)
@@ -182,11 +187,7 @@ struct HereView: View {
                     NavigationLink(value: other) {
                         StopPreviewCard(stop: other)
                     }
-                    .buttonStyle(.plain)
-                    .scrollTransition(.animated.threshold(.visible(0.2))) { view, phase in
-                        view.opacity(phase.isIdentity ? 1 : 0.4)
-                            .scaleEffect(phase.isIdentity ? 1 : 0.96)
-                    }
+                    .buttonStyle(.pressable)
                 }
             }
             .padding(.top, 6)
@@ -202,6 +203,12 @@ struct HereView: View {
                 Image(systemName: "gearshape")
             }
             .accessibilityLabel("Einstellungen")
+        }
+        ToolbarItem(placement: .topBarLeading) {
+            Button { model.showMessages = true } label: {
+                Image(systemName: model.relevantMessages.contains(where: \.isHighPriority) ? "exclamationmark.bubble.fill" : "exclamationmark.bubble")
+            }
+            .accessibilityLabel("Meldungen")
         }
         ToolbarItem(placement: .topBarTrailing) {
             if model.stopPinnedByUser {
@@ -318,41 +325,55 @@ struct StopHeader: View {
                         .foregroundStyle(model.isFavorite(stop) ? Color.yellow : Color.secondary)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 40, height: 40)
+                        .background(Surface.raised, in: .circle)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
+                .buttonStyle(.pressable)
                 .accessibilityLabel(model.isFavorite(stop) ? "Favorit entfernen" : "Als Favorit merken")
             }
 
-            if !stop.modes.isEmpty || (stop.distance ?? 0) > 60 {
-                HStack(spacing: 8) {
-                    ForEach(stop.modes.prefix(5), id: \.self) { mode in
-                        Image(systemName: mode.symbol)
-                            .font(.caption)
-                            .foregroundStyle(mode.tint)
-                            .frame(width: 26, height: 26)
-                            .background(mode.tint.opacity(0.14), in: .circle)
+            HStack(spacing: 8) {
+                ForEach(stop.modes.prefix(4), id: \.self) { mode in
+                    Image(systemName: mode.symbol)
+                        .font(.caption)
+                        .foregroundStyle(mode.tint)
+                        .frame(width: 26, height: 26)
+                        .background(mode.tint.opacity(0.14), in: .circle)
+                }
+                Spacer()
+                let arrival = model.arrivalAlarm(for: stop)
+                Button {
+                    model.alarmDraft = model.draftArrivalAlarm(for: stop)
+                } label: {
+                    Label(arrival == nil ? "Wecker" : "Wecker an", systemImage: arrival == nil ? "bell" : "bell.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(arrival == nil ? Color.primary : Palette.accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .chipBackground(selected: false)
+                }
+                .buttonStyle(.pressable)
+                .accessibilityHint("Weckt dich, kurz bevor du an dieser Haltestelle bist")
+                if let coordinate = stop.coordinate, (stop.distance ?? 0) > 60 {
+                    Button {
+                        showWalk = true
+                    } label: {
+                        Label("Hinlaufen", systemImage: "figure.walk")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .chipBackground(selected: true)
                     }
-                    Spacer()
-                    if let coordinate = stop.coordinate, (stop.distance ?? 0) > 60 {
-                        Button {
-                            showWalk = true
-                        } label: {
-                            Label("Hinlaufen", systemImage: "figure.walk")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .buttonStyle(.glassProminent)
-                        .tint(Palette.accent)
-                        .sheet(isPresented: $showWalk) {
-                            WalkingRouteView(title: stop.name, subtitle: stop.subtitle, coordinate: coordinate)
-                                .environment(model)
-                        }
+                    .buttonStyle(.pressable)
+                    .sheet(isPresented: $showWalk) {
+                        WalkingRouteView(title: stop.name, subtitle: stop.subtitle, coordinate: coordinate)
+                            .environment(model)
                     }
                 }
             }
         }
         .padding(16)
-        .glassCard(cornerRadius: 28)
+        .glassCard(cornerRadius: 26, tint: stop.primaryMode.tint)
     }
 }
 
@@ -396,7 +417,7 @@ struct StopPreviewCard: View {
             }
         }
         .padding(14)
-        .glassCard(cornerRadius: 22, interactive: true)
+        .glassCard(cornerRadius: 22)
     }
 }
 
@@ -454,6 +475,20 @@ struct TripPill: View {
     }
 
     private func statusLine(_ checkIn: CheckIn, now: Date) -> String {
+        if let live = model.tripLive {
+            switch live.phase {
+            case .missed:
+                return "Bus verpasst? Tippe für die nächste Fahrt"
+            case .riding:
+                if let target = checkIn.targetStop, let eta = live.targetETA {
+                    return "\(target.name) \(Formatting.countdown(eta, from: now) == "jetzt" ? "jetzt" : "in " + Formatting.countdown(eta, from: now)) · GPS"
+                }
+            case .arrived:
+                return "Angekommen"
+            case .waiting:
+                break
+            }
+        }
         if checkIn.departure.time > now {
             return "Abfahrt in \(Formatting.countdown(checkIn.departure.time, from: now))"
                 + (checkIn.departure.platformText.map { " · \($0)" } ?? "")

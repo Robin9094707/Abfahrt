@@ -1,7 +1,7 @@
 import MapKit
 import SwiftUI
 
-/// Karte einer Fahrt mit Linienverlauf, Halten und geschätzter Fahrzeugposition.
+/// Karte einer Fahrt mit Straßenverlauf, Halten und Fahrzeugposition.
 struct RouteMap: View {
     let route: [JourneyStop]
     let mode: TransitMode
@@ -9,36 +9,46 @@ struct RouteMap: View {
     var targetIndex: Int? = nil
     var platformCoordinate: GeoPoint? = nil
     var followVehicle = false
+    /// Echter Fahrweg entlang der Straßen (optional).
+    var street: StreetRoute? = nil
+    /// Per GPS ermittelte Position (während einer eingecheckten Fahrt).
+    var livePosition: GeoPoint? = nil
 
     @State private var position: MapCameraPosition = .automatic
 
     var body: some View {
+        // Geometrie einmal pro Body berechnen – nicht bei jedem Timeline-Tick.
+        let full = fullCoordinates
+        let active = activeCoordinates
+        let stops = indexedStops
+        let endIndex = targetIndex ?? route.count - 1
+
         TimelineView(.periodic(from: .now, by: 5)) { context in
             let progress = TripProgress.compute(route: route, at: context.date)
+            let vehicle = livePosition ?? vehiclePosition(progress)
             Map(position: $position) {
                 UserAnnotation()
 
-                if coordinates(in: 0..<route.count).count >= 2 {
-                    MapPolyline(coordinates: coordinates(in: 0..<route.count))
-                        .stroke(mode.tint.opacity(0.28), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+                if full.count >= 2 {
+                    MapPolyline(coordinates: full)
+                        .stroke(mode.tint.opacity(0.3), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                 }
-                if let range = activeRange, coordinates(in: range).count >= 2 {
-                    MapPolyline(coordinates: coordinates(in: range))
+                if active.count >= 2 {
+                    MapPolyline(coordinates: active)
                         .stroke(mode.tint, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
                 }
 
-                ForEach(indexedStops) { item in
+                ForEach(stops) { item in
                     let index = item.index
-                    let stop = item.stop
-                    if let coordinate = stop.coordinate {
-                        Annotation(stop.name, coordinate: coordinate.clCoordinate, anchor: .center) {
+                    if let coordinate = item.stop.coordinate {
+                        Annotation(item.stop.name, coordinate: coordinate.clCoordinate, anchor: .center) {
                             StopDot(
                                 tint: mode.tint,
-                                isEndpoint: index == boardingIndex || index == (targetIndex ?? route.count - 1),
+                                isEndpoint: index == boardingIndex || index == endIndex,
                                 isPassed: index <= progress.lastPassedIndex
                             )
                         }
-                        .annotationTitles(index == boardingIndex || index == (targetIndex ?? route.count - 1) ? .visible : .hidden)
+                        .annotationTitles(index == boardingIndex || index == endIndex ? .visible : .hidden)
                     }
                 }
 
@@ -47,29 +57,52 @@ struct RouteMap: View {
                         .tint(Palette.accent)
                 }
 
-                if let vehicle = progress.vehiclePosition, progress.lastPassedIndex >= 0,
-                   progress.lastPassedIndex < route.count - 1 {
+                if let vehicle, livePosition != nil || (progress.lastPassedIndex >= 0 && progress.lastPassedIndex < route.count - 1) {
                     Annotation("Fahrzeug", coordinate: vehicle.clCoordinate, anchor: .center) {
-                        VehicleMarker(mode: mode)
+                        VehicleMarker(mode: mode, isLive: livePosition != nil)
                     }
                     .annotationTitles(.hidden)
                 }
             }
-            .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .excludingAll))
+            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
             .mapControls {
                 MapUserLocationButton()
                 MapCompass()
             }
-            .onChange(of: progress.lastPassedIndex) { _, _ in
-                if followVehicle, let vehicle = progress.vehiclePosition {
+            .onChange(of: vehicle?.latitude) { _, _ in
+                if followVehicle, let vehicle {
                     withAnimation(.smooth(duration: 1.2)) {
-                        position = .camera(MapCamera(centerCoordinate: vehicle.clCoordinate, distance: 2_200))
+                        position = .camera(MapCamera(centerCoordinate: vehicle.clCoordinate, distance: 2_000))
                     }
                 }
             }
         }
         .onAppear { fit() }
         .onChange(of: route.count) { _, _ in fit() }
+        .onChange(of: street?.path.length) { _, _ in fit() }
+    }
+
+    private func vehiclePosition(_ progress: TripProgress) -> GeoPoint? {
+        if let street, progress.lastPassedIndex >= 0, street.stopAlong.count == route.count {
+            return street.position(afterStop: progress.lastPassedIndex, fraction: progress.segmentFraction)
+        }
+        return progress.vehiclePosition
+    }
+
+    private var fullCoordinates: [CLLocationCoordinate2D] {
+        if let street, street.path.points.count >= 2 { return street.path.points.map(\.clCoordinate) }
+        return coordinates(in: 0..<route.count)
+    }
+
+    private var activeCoordinates: [CLLocationCoordinate2D] {
+        guard let range = activeRange else { return [] }
+        if let street, street.stopAlong.count == route.count {
+            let start = street.stopAlong[range.lowerBound]
+            let end = street.stopAlong[range.upperBound - 1]
+            let slice = street.path.slice(from: start, to: end)
+            if slice.count >= 2 { return slice.map(\.clCoordinate) }
+        }
+        return coordinates(in: range)
     }
 
     private struct IndexedStop: Identifiable {
@@ -93,7 +126,7 @@ struct RouteMap: View {
     }
 
     private func fit() {
-        let points = coordinates(in: activeRange ?? 0..<route.count)
+        let points = activeCoordinates.isEmpty ? fullCoordinates : activeCoordinates
         guard !points.isEmpty else { return }
         var rect = MKMapRect.null
         for point in points {
@@ -124,6 +157,7 @@ private struct StopDot: View {
 
 struct VehicleMarker: View {
     let mode: TransitMode
+    var isLive = false
     @State private var pulse = false
 
     var body: some View {
@@ -138,7 +172,7 @@ struct VehicleMarker: View {
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
                 .background(mode.tint.gradient, in: .circle)
-                .overlay(Circle().stroke(.white, lineWidth: 2.5))
+                .overlay(Circle().stroke(isLive ? Palette.live : .white, lineWidth: 2.5))
                 .shadow(color: mode.tint.opacity(0.5), radius: 6, y: 2)
         }
         .onAppear {
@@ -194,7 +228,7 @@ struct StopTimeline: View {
             VStack(spacing: 0) {
                 ZStack {
                     Circle()
-                        .fill(isBoarding || isTarget ? mode.tint : Color(uiColor: .systemBackground))
+                        .fill(isBoarding || isTarget ? mode.tint : Color.black)
                         .frame(width: 16, height: 16)
                         .overlay(Circle().stroke(mode.tint.opacity(outside ? 0.35 : 1), lineWidth: 3))
                     if isNext {
@@ -249,7 +283,8 @@ struct StopTimeline: View {
                             Image(systemName: isTarget ? "bell.slash" : "bell")
                                 .font(.caption.weight(.bold))
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
                         .controlSize(.mini)
                         .accessibilityLabel(isTarget ? "Ausstieg entfernen" : "Hier aussteigen")
                     }

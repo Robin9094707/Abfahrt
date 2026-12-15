@@ -29,6 +29,8 @@
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Abfahrt verwendet deinen Standort, um Haltestellen und Live-Abfahrten in deiner Nähe anzuzeigen. Dein Standort wird nicht gespeichert oder an eigene Server übertragen.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Während einer eingecheckten Fahrt und für Haltestellen- und Losgeh-Wecker verfolgt Abfahrt deinen Standort auch im Hintergrund, damit der Wecker zur richtigen Zeit klingelt. Dein Standort verlässt dein iPhone nicht.</string>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>Abfahrt verwendet Systemalarme, damit du vor einer ausgewählten Bus- oder Bahnabfahrt zuverlässig erinnert wirst.</string>
 	<key>NSSupportsLiveActivities</key>
@@ -42,6 +44,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
+		<string>location</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>

@@ -2,15 +2,26 @@ import CoreLocation
 import Foundation
 import Observation
 
-/// Laufende Standortbestimmung, solange die App sichtbar ist.
+/// Standortbestimmung. Im Vordergrund immer, im Hintergrund nur während einer Fahrt
+/// oder solange ein standortbasierter Wecker aktiv ist.
 @MainActor
 @Observable
 final class LocationService: NSObject, CLLocationManagerDelegate {
+    enum Precision: Equatable {
+        /// Steig-Erkennung, Fahrt-Tracking.
+        case navigation
+        /// Losgeh- und Haltestellen-Wecker aus der Ferne.
+        case coarse
+    }
+
     private let manager = CLLocationManager()
+    private var backgroundSession: CLBackgroundActivitySession?
 
     private(set) var status: CLAuthorizationStatus
     private(set) var current: CLLocation?
     private(set) var isRunning = false
+    private(set) var isInBackgroundMode = false
+    private var precision: Precision = .navigation
 
     var onUpdate: ((CLLocation) -> Void)?
     var onAuthorizationChange: ((CLAuthorizationStatus) -> Void)?
@@ -19,9 +30,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         status = manager.authorizationStatus
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 8
         manager.activityType = .otherNavigation
+        manager.pausesLocationUpdatesAutomatically = false
+        apply(.navigation)
     }
 
     var isAuthorized: Bool {
@@ -36,8 +47,20 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         current.map { GeoPoint(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) }
     }
 
+    /// Aktueller, frischer Standort (höchstens `maxAge` Sekunden alt).
+    func freshPoint(maxAge: TimeInterval = 300) -> GeoPoint? {
+        guard let current, Date().timeIntervalSince(current.timestamp) < maxAge else { return nil }
+        return point
+    }
+
     func requestPermission() {
         manager.requestWhenInUseAuthorization()
+    }
+
+    /// Fragt (einmalig) nach „Immer“, damit Standort-Wecker auch im Hintergrund zuverlässig sind.
+    func requestAlwaysPermission() {
+        guard manager.authorizationStatus == .authorizedWhenInUse else { return }
+        manager.requestAlwaysAuthorization()
     }
 
     func start() {
@@ -54,8 +77,46 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     func stop() {
+        guard !isInBackgroundMode else { return }
         isRunning = false
         manager.stopUpdatingLocation()
+    }
+
+    func setPrecision(_ value: Precision) {
+        guard value != precision else { return }
+        apply(value)
+    }
+
+    private func apply(_ value: Precision) {
+        precision = value
+        switch value {
+        case .navigation:
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            manager.distanceFilter = 8
+        case .coarse:
+            manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+            manager.distanceFilter = 60
+        }
+    }
+
+    /// Hält die Standortbestimmung auch im Hintergrund am Laufen (blauer Hinweis in der Statusleiste).
+    func setBackgroundTracking(_ enabled: Bool) {
+        guard enabled != isInBackgroundMode, isAuthorized || !enabled else { return }
+        isInBackgroundMode = enabled
+        if enabled {
+            manager.allowsBackgroundLocationUpdates = true
+            manager.showsBackgroundLocationIndicator = true
+            backgroundSession = CLBackgroundActivitySession()
+            if !isRunning {
+                isRunning = true
+                manager.startUpdatingLocation()
+            }
+        } else {
+            backgroundSession?.invalidate()
+            backgroundSession = nil
+            manager.allowsBackgroundLocationUpdates = false
+            manager.showsBackgroundLocationIndicator = false
+        }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {

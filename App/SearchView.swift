@@ -1,22 +1,27 @@
 import SwiftUI
 
+/// Suche nach Linien, Zielen und Haltestellen – mit Fokus auf das, was in deiner Nähe fährt.
 struct SearchView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
-    @State private var results: [Stop] = []
+    @State private var stops: [Stop] = []
+    @State private var lines: [LineMatch] = []
     @State private var isSearching = false
     @State private var error: String?
+
+    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isLineQuery: Bool { AppModel.looksLikeLine(trimmed) }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 AmbientBackground()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if query.trimmingCharacters(in: .whitespaces).count < 2 {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if trimmed.isEmpty {
                             suggestions
                         } else {
-                            resultList
+                            results
                         }
                     }
                     .padding(.horizontal, 16)
@@ -26,7 +31,7 @@ struct SearchView: View {
                 .scrollDismissesKeyboard(.immediately)
             }
             .navigationTitle("Suche")
-            .searchable(text: $query, prompt: "Haltestelle, z. B. Essen Hbf")
+            .searchable(text: $query, prompt: "Linie, Ziel oder Haltestelle")
             .appDestinations()
             .task(id: query) { await search() }
         }
@@ -35,26 +40,78 @@ struct SearchView: View {
     // MARK: Ergebnisse
 
     @ViewBuilder
-    private var resultList: some View {
-        if isSearching && results.isEmpty {
-            VStack(spacing: 0) { ForEach(0..<5, id: \.self) { _ in SkeletonRow() } }
-                .cardPadding()
-                .glassCard()
-        } else if let error, results.isEmpty {
-            StateCard(symbol: "wifi.exclamationmark", title: "Suche fehlgeschlagen", message: error, tint: Palette.delay)
-        } else if results.isEmpty {
-            StateCard(symbol: "magnifyingglass", title: "Nichts gefunden", message: "Versuche es mit Ort und Haltestelle, z. B. „Duisburg König-Heinrich-Platz“.")
-        } else {
-            VStack(spacing: 0) {
-                ForEach(results) { stop in
-                    NavigationLink(value: stop) { StopRow(stop: stop) }
+    private var results: some View {
+        let destinations = isLineQuery ? [] : model.destinationMatches(trimmed)
+
+        if isLineQuery {
+            lineResults
+        }
+
+        if !destinations.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionTitle(title: "Richtung \(trimmed) in der Nähe", symbol: "arrow.triangle.turn.up.right.circle.fill")
+                VStack(spacing: 0) {
+                    ForEach(destinations) { departure in
+                        NavigationLink(value: departure) {
+                            DepartureRow(departure: departure, isPinned: model.isPinned(departure), showStop: true)
+                        }
                         .buttonStyle(.plain)
-                    if stop.id != results.last?.id { Divider().opacity(0.5) }
+                        .contextMenu { DepartureMenu(departure: departure) }
+                        if departure.id != destinations.last?.id { Divider().opacity(0.4) }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .glassCard()
+            }
+        }
+
+        if trimmed.count >= 2 {
+            stopResults
+        }
+    }
+
+    @ViewBuilder
+    private var lineResults: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(title: "Linie \(Departure.canonical(trimmed)) in deiner Nähe", symbol: "point.topleft.down.to.point.bottomright.curvepath.fill")
+            if isSearching && lines.isEmpty {
+                VStack(spacing: 0) { ForEach(0..<3, id: \.self) { _ in SkeletonRow() } }
+                    .cardPadding()
+                    .glassCard()
+            } else if lines.isEmpty {
+                Text(model.nearbyStops.isEmpty
+                     ? "Ohne Standort kann Abfahrt keine Linien in deiner Nähe finden. Suche stattdessen eine Haltestelle."
+                     : "Linie \(trimmed) fährt gerade an keiner Haltestelle in deiner Nähe.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .cardPadding()
+                    .glassCard()
+            } else {
+                ForEach(lines) { match in
+                    LineMatchCard(match: match)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
-            .glassCard()
+        }
+    }
+
+    @ViewBuilder
+    private var stopResults: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(title: "Haltestellen", symbol: "mappin.and.ellipse")
+            if isSearching && stops.isEmpty {
+                VStack(spacing: 0) { ForEach(0..<4, id: \.self) { _ in SkeletonRow() } }
+                    .cardPadding()
+                    .glassCard()
+            } else if let error, stops.isEmpty {
+                StateCard(symbol: "wifi.exclamationmark", title: "Suche fehlgeschlagen", message: error, tint: Palette.delay)
+            } else if stops.isEmpty {
+                if !isLineQuery {
+                    StateCard(symbol: "magnifyingglass", title: "Nichts gefunden", message: "Versuche es mit Ort und Haltestelle, z. B. „Duisburg König-Heinrich-Platz“.")
+                }
+            } else {
+                stopList(stops)
+            }
         }
     }
 
@@ -62,10 +119,28 @@ struct SearchView: View {
 
     @ViewBuilder
     private var suggestions: some View {
+        let nearbyLines = model.nearbyLines
+        if !nearbyLines.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionTitle(title: "Linien in der Nähe", symbol: "bus.fill", detail: "\(nearbyLines.count)")
+                FlowLayout(spacing: 8) {
+                    ForEach(nearbyLines) { line in
+                        Button {
+                            query = line.line
+                        } label: {
+                            LineBadge(line: line.line, mode: line.mode)
+                        }
+                        .buttonStyle(.pressable)
+                    }
+                }
+                .cardPadding()
+                .glassCard()
+            }
+        }
         if !model.nearbyStops.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                SectionTitle(title: "In der Nähe", symbol: "location.fill")
-                stopList(Array(model.nearbyStops.prefix(5)))
+                SectionTitle(title: "Haltestellen in der Nähe", symbol: "location.fill")
+                stopList(Array(model.nearbyStops.prefix(6)))
             }
         }
         if !model.recentStops.isEmpty {
@@ -81,8 +156,8 @@ struct SearchView: View {
         if model.nearbyStops.isEmpty && model.recentStops.isEmpty {
             StateCard(
                 symbol: "magnifyingglass.circle.fill",
-                title: "Haltestelle finden",
-                message: "Suche nach jeder Haltestelle im VRR – mit Live-Abfahrten, Steigen und Karte."
+                title: "Linie oder Haltestelle finden",
+                message: "Tippe eine Linie wie „923“ oder „U79“, ein Ziel wie „Hauptbahnhof“ oder eine Haltestelle."
             )
         }
     }
@@ -92,7 +167,7 @@ struct SearchView: View {
             ForEach(stops) { stop in
                 NavigationLink(value: stop) { StopRow(stop: stop) }
                     .buttonStyle(.plain)
-                if stop.id != stops.last?.id { Divider().opacity(0.5) }
+                if stop.id != stops.last?.id { Divider().opacity(0.4) }
             }
         }
         .padding(.horizontal, 16)
@@ -100,10 +175,13 @@ struct SearchView: View {
         .glassCard()
     }
 
+    // MARK: Suche
+
     private func search() async {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count >= 2 else {
-            results = []
+        let text = trimmed
+        guard !text.isEmpty else {
+            stops = []
+            lines = []
             error = nil
             return
         }
@@ -111,22 +189,130 @@ struct SearchView: View {
         guard !Task.isCancelled else { return }
         isSearching = true
         defer { isSearching = false }
+
+        let lineQuery = AppModel.looksLikeLine(text)
+        let lineTask = Task { () -> [LineMatch] in lineQuery ? await model.searchLines(text) : [] }
         do {
-            var found = try await model.client.searchStops(text)
-            if let point = model.location.point {
-                for index in found.indices {
-                    if let coordinate = found[index].coordinate { found[index].distance = point.distance(to: coordinate) }
-                }
-            }
+            let found = text.count >= 2 ? try await model.searchStops(text) : []
+            let foundLines = await lineTask.value
             guard !Task.isCancelled else { return }
             withAnimation(.smooth) {
-                results = found
+                stops = found
+                lines = foundLines
                 error = nil
             }
         } catch is CancellationError {
         } catch {
+            let foundLines = await lineTask.value
             guard !Task.isCancelled else { return }
+            lines = foundLines
             self.error = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Linien-Treffer
+
+struct LineMatchCard: View {
+    @Environment(AppModel.self) private var model
+    let match: LineMatch
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                LineBadge(line: match.line, mode: match.mode)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("→ \(match.destination)")
+                        .font(.headline)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text("ab \(match.stop.name)")
+                        if let distance = match.stop.distanceText { Text("· \(distance)") }
+                        if let platform = match.next?.platformText { Text("· \(platform)") }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if let next = match.next {
+                    Button {
+                        model.togglePin(next)
+                    } label: {
+                        Image(systemName: model.isPinned(next) ? "pin.fill" : "pin")
+                            .foregroundStyle(model.isPinned(next) ? Palette.accent : .secondary)
+                            .frame(width: 36, height: 36)
+                            .background(Surface.raised, in: .circle)
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel(model.isPinned(next) ? "Lösen" : "Anpinnen")
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(match.departures) { departure in
+                    NavigationLink(value: departure) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Countdown(date: departure.time, cancelled: departure.isCancelled, font: .headline)
+                            Text(Formatting.clock(departure.time))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(departure.isRealtime ? departure.statusColor : .secondary)
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Surface.raised, in: .rect(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.pressable)
+                    .contextMenu { DepartureMenu(departure: departure) }
+                }
+            }
+            if !match.otherStops.isEmpty {
+                Text("Auch an: " + match.otherStops.prefix(3).map(\.name).joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .cardPadding()
+        .glassCard(tint: match.mode.tint)
+    }
+}
+
+// MARK: - Fließ-Layout für Chips
+
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            maxX = max(maxX, x - spacing)
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: min(maxX, width), height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

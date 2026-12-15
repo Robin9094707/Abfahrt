@@ -22,6 +22,7 @@ struct RootView: View {
             }
         }
         .tint(Palette.accent)
+        .preferredColorScheme(.dark)
         .tabBarMinimizeBehavior(.onScrollDown)
         .overlay(alignment: .top) {
             if let toast = model.toast {
@@ -45,9 +46,26 @@ struct RootView: View {
                 StopView(stop: stop)
                     .appDestinations()
             }
+            .alarmEditorHost()
             .environment(model)
             .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $model.showCheckInPicker) {
+            if let stop = model.hereStop {
+                CheckInPicker(stop: stop)
+                    .environment(model)
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $model.showAlarmPlanner) {
+            AlarmPlannerView()
+                .environment(model)
+        }
+        .sheet(isPresented: $model.showMessages) {
+            MessagesView()
+                .environment(model)
+        }
+        .alarmEditorHost(isRoot: true)
         .fullScreenCover(isPresented: Binding(
             get: { !model.settings.hasOnboarded },
             set: { _ in }

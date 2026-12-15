@@ -8,7 +8,6 @@ struct BoardSection: View {
 
     @State private var platformFilter: String?
     @State private var showAll = false
-    @Namespace private var chipNamespace
 
     private var board: StopBoard { model.board(for: stop) }
 
@@ -66,17 +65,14 @@ struct BoardSection: View {
 
     private func platformChips(_ departures: [Departure], match: PlatformMatch?) -> some View {
         ScrollView(.horizontal) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    chip(title: "Alle", symbol: "square.grid.2x2", value: nil, isHere: false)
-                    ForEach(platforms(departures), id: \.self) { label in
-                        let word = departures.first(where: { $0.platform?.label == label })?.mode.platformWord ?? "Steig"
-                        chip(title: "\(word) \(label)", symbol: nil, value: label, isHere: match?.label == label)
-                    }
+            HStack(spacing: 8) {
+                chip(title: "Alle", symbol: "square.grid.2x2", value: nil, isHere: false)
+                ForEach(platforms(departures), id: \.self) { label in
+                    let word = departures.first(where: { $0.platform?.label == label })?.mode.platformWord ?? "Steig"
+                    chip(title: "\(word) \(label)", symbol: nil, value: label, isHere: match?.label == label)
                 }
-                .padding(.horizontal, 2)
-                .padding(.vertical, 2)
             }
+            .padding(.vertical, 2)
         }
         .scrollIndicators(.hidden)
     }
@@ -98,12 +94,8 @@ struct BoardSection: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
         }
-        .buttonStyle(.plain)
-        .glassEffect(
-            selected ? Glass.regular.tint(Palette.accent).interactive() : Glass.regular.interactive(),
-            in: .capsule
-        )
-        .glassEffectID(value ?? "all", in: chipNamespace)
+        .chipBackground(selected: selected)
+        .buttonStyle(.pressable)
     }
 
     // MARK: Abfahrten
@@ -297,6 +289,18 @@ struct DepartureMenu: View {
         } label: {
             Label(model.isTracking(departure) ? "Verfolgen beenden" : "Live verfolgen", systemImage: "iphone.gen3.radiowaves.left.and.right")
         }
+        Button {
+            model.alarmDraft = model.draftAlarm(kind: .departure, departure: departure)
+        } label: {
+            Label("Abfahrts-Wecker", systemImage: "alarm")
+        }
+        .disabled(departure.isCancelled)
+        Button {
+            model.alarmDraft = model.draftAlarm(kind: .leave, departure: departure)
+        } label: {
+            Label("Losgeh-Wecker", systemImage: "figure.walk.departure")
+        }
+        .disabled(departure.isCancelled)
         ShareLink(item: departure.shareText) {
             Label("Teilen", systemImage: "square.and.arrow.up")
         }
