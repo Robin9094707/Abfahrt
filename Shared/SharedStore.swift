@@ -15,7 +15,12 @@ enum SharedStore {
         static let alarms = "v3.alarms"
         static let snapshots = "v3.snapshots"
 
-        static let all = [settings, favoriteLines, favoriteStops, recentStops, nearbyStops, checkIn, alarms, snapshots, "v3.reminders"]
+        static let savedPlaces = "v3.savedPlaces"
+        static let recentPlaces = "v3.recentPlaces"
+        static let tripOptions = "v3.tripOptions"
+        static let navigation = "v3.navigation"
+        static let all = [settings, favoriteLines, favoriteStops, recentStops, nearbyStops, checkIn, alarms, snapshots, "v3.reminders",
+                          savedPlaces, recentPlaces, tripOptions, navigation]
         static let legacy = [
             "settings.v1", "favorites.v1", "recentStops.v1", "pinnedStopID.v1",
             "widgetSnapshot.v1", "widgetSnapshots.v2", "reminders.v1"
@@ -66,6 +71,29 @@ enum SharedStore {
     static var alarms: [SmartAlarm] {
         get { load([SmartAlarm].self, Key.alarms) ?? [] }
         set { save(newValue, Key.alarms) }
+    }
+
+    static var savedPlaces: [SavedPlace] {
+        get { load([SavedPlace].self, Key.savedPlaces) ?? [] }
+        set { save(newValue, Key.savedPlaces) }
+    }
+
+    static var recentPlaces: [Place] {
+        get { load([Place].self, Key.recentPlaces) ?? [] }
+        set { save(newValue, Key.recentPlaces) }
+    }
+
+    static var tripOptions: TripOptions {
+        get { load(TripOptions.self, Key.tripOptions) ?? TripOptions() }
+        set { save(newValue, Key.tripOptions) }
+    }
+
+    /// Laufende Navigation (Verbindung + Ziel), damit sie einen Neustart überlebt.
+    static var navigation: NavigationSession? {
+        get { load(NavigationSession.self, Key.navigation) }
+        set {
+            if let newValue { save(newValue, Key.navigation) } else { defaults.removeObject(forKey: Key.navigation) }
+        }
     }
 
     static func snapshot(for stopID: String) -> BoardSnapshot? {

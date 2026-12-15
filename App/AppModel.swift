@@ -345,12 +345,14 @@ final class AppModel {
     // MARK: Steig-Erkennung
 
     /// Ermittelt anhand der Steig-Koordinaten des VRR den Steig, an dem du stehst.
+    /// Streng: Nur wenn du wirklich an einem Steig stehst. „Wahrscheinlich“ nur, wenn du sehr nah dran bist.
     func detectedPlatform(for stop: Stop, departures: [Departure]) -> PlatformMatch? {
         guard settings.detectPlatform,
-              let current = location.current, current.horizontalAccuracy < 65,
-              Date().timeIntervalSince(current.timestamp) < 120 else { return nil }
+              let current = location.current,
+              current.horizontalAccuracy > 0, current.horizontalAccuracy <= 35,
+              Date().timeIntervalSince(current.timestamp) < 60 else { return nil }
         let point = GeoPoint(latitude: current.coordinate.latitude, longitude: current.coordinate.longitude)
-        if let stopCoordinate = stop.coordinate, point.distance(to: stopCoordinate) > 350 { return nil }
+        if let stopCoordinate = stop.coordinate, point.distance(to: stopCoordinate) > 200 { return nil }
 
         var platforms: [String: GeoPoint] = [:]
         for departure in departures {
@@ -362,9 +364,15 @@ final class AppModel {
         let ranked = platforms
             .map { (label: $0.key, distance: point.distance(to: $0.value)) }
             .sorted { $0.distance < $1.distance }
-        guard let best = ranked.first, best.distance < 90 else { return nil }
+        guard let best = ranked.first else { return nil }
+        let accuracy = current.horizontalAccuracy
+        // Weiter als 35 m vom nächsten Steig entfernt: Du stehst an keinem Steig.
+        guard best.distance <= 35 else { return nil }
         let margin = ranked.count > 1 ? ranked[1].distance - best.distance : .infinity
-        let confident = ranked.count == 1 || (margin > max(6, current.horizontalAccuracy * 0.4) && best.distance < 45)
+        let clearlyClosest = margin >= max(6, accuracy * 0.5)
+        let confident = best.distance <= min(20, max(10, accuracy * 0.8)) && clearlyClosest
+        // „Wahrscheinlich“ nur sehr nah dran und mit erkennbarem Abstand zum Nachbarsteig.
+        guard confident || (best.distance <= 25 && margin >= 4) else { return nil }
         return PlatformMatch(label: best.label, distance: best.distance, isConfident: confident)
     }
 

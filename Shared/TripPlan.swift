@@ -434,6 +434,24 @@ struct Journey: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// Eine gestartete Navigation.
+struct NavigationSession: Codable, Hashable, Sendable {
+    var journey: Journey
+    var origin: Place
+    var destination: Place
+    var options: TripOptions
+    var startedAt: Date
+    /// Abschnitt, auf dem man sich gerade befindet.
+    var legIndex: Int
+    /// Abschnitt, in den man eingestiegen ist (bestätigt per GPS oder manuell).
+    var boardedLeg: Int?
+
+    var isExpired: Bool {
+        guard let arrival = journey.arrival else { return Date().timeIntervalSince(startedAt) > 12 * 3_600 }
+        return Date() > arrival.addingTimeInterval(45 * 60)
+    }
+}
+
 // MARK: - Parser
 
 extension VRRParser {
