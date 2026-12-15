@@ -38,7 +38,7 @@ final class AppleSearchCompleter: NSObject, MKLocalSearchCompleterDelegate {
     static func resolve(_ completion: MKLocalSearchCompletion) async -> Place? {
         let request = MKLocalSearch.Request(completion: completion)
         guard let item = try? await MKLocalSearch(request: request).start().mapItems.first else { return nil }
-        let coordinate = item.location.coordinate
+        let coordinate = item.placemark.coordinate
         let point = GeoPoint(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let isPOI = item.pointOfInterestCategory != nil
         return .coordinate(

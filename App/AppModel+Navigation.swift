@@ -608,7 +608,9 @@ extension AppModel {
                     state.legETA = max(now, arrival.addingTimeInterval(leg.isRealtime ? smoothed * 0.5 + known * 0.5 : smoothed))
                 }
             }
-            if state.legRemaining ?? .infinity < 40 || (fix.map { fix in leg.destination.coordinate.map { fix.point.distance(to: $0) < 45 } ?? false } ?? false) {
+            var atDestination = (state.legRemaining ?? .infinity) < 40
+            if let fix, let target = leg.destination.coordinate, fix.point.distance(to: target) < 45 { atDestination = true }
+            if atDestination {
                 announceExit(leg: leg, index: index, now: true)
                 advanceLeg()
                 return
@@ -970,7 +972,7 @@ extension AppModel {
         }
         if let route = update.route {
             func same(_ stop: JourneyStop, _ point: TripPoint) -> Bool {
-                if let id = point.stopID, Self.globalStopID(stop.stopID) == Self.globalStopID(id) { return true }
+                if let id = point.stopID, AppModel.globalStopID(stop.stopID) == AppModel.globalStopID(id) { return true }
                 return stop.name == point.name
             }
             let originIndex = route.firstIndex { same($0, leg.origin) }
@@ -988,7 +990,7 @@ extension AppModel {
                     } else {
                         // Nur Zeiten übernehmen.
                         for i in leg.stops.indices {
-                            if let match = slice.first(where: { Self.globalStopID($0.stopID) == Self.globalStopID(leg.stops[i].stopID) }) {
+                            if let match = slice.first(where: { AppModel.globalStopID($0.stopID) == AppModel.globalStopID(leg.stops[i].stopID) }) {
                                 leg.stops[i].estimatedArrival = match.estimatedArrival ?? leg.stops[i].estimatedArrival
                                 leg.stops[i].estimatedDeparture = match.estimatedDeparture ?? leg.stops[i].estimatedDeparture
                                 leg.stops[i].isCancelled = match.isCancelled

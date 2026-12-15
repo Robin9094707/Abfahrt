@@ -1,7 +1,23 @@
-# Abfahrt 3.1
+# Abfahrt 3.2
 
 Native iOS-App für Live-Abfahrten im VRR – tiefschwarzes, ruhiges Design mit Liquid Glass nur dort, wo es hingehört (Tab-Leiste, schwebende Bedienelemente).
 **Kein eigener Server:** Das iPhone (und die Widgets) fragen die öffentliche VRR-Schnittstelle direkt ab.
+
+## Neu in 3.2: Navigation für Bus, Bahn, Zug und zu Fuß
+
+- **Route-Tab:** Adresse, Haltestelle oder Ort (Apple Karten + VRR) als Ziel, Start „Mein Standort“, Abfahrt/Ankunft zu einer Wunschzeit, frühere/spätere Verbindungen.
+- **Favoriten-Orte** (Zuhause, Arbeit …) mit Symbol – antippen plant, lange drücken → *Direkt navigieren*.
+- **Verkehrsmittel an/aus:** ICE und IC/EC getrennt, RE/RB, S-Bahn, U-Bahn/Stadtbahn, Straßenbahn, Bus, Schnellbus, On-Demand, Fähre. Dazu schnellste / wenig Umstiege / wenig Fußweg, max. Umstiege, Gehtempo, max. Fußweg.
+- **Verbindungskarten** mit proportionaler Abschnitts-Leiste, Echtzeit, Gleis/Steig, Gleiswechsel, knappen oder geplatzten Umstiegen.
+- **Zeitstrahl** mit allen Halten, Umstiegszeiten, Fußweg-Anweisungen und Meldungen.
+- **Live-Navigation (Vollbild):** große Anweisung oben wie in Apple Karten („In 80 m links abbiegen auf …“), Karte folgt dir mit Blickrichtung, im Fahrzeug „Aussteigen: X – noch 3 Halte“, nächster Halt, Restdistanz, GPS-Abweichung zum Fahrplan, Ankunftszeit unten mit Fortschritt.
+- **Fußweg neu berechnet**, wenn du vom Weg abkommst (Apple Karten).
+- **Alles live, auch unterwegs:** Alle ~45 s werden Abfahrt, Gleis, Ausfall und Ankunft der kommenden Abschnitte neu geholt. Ohne Echtzeit gilt der Fahrplan; ferne Abschnitte langer Reisen werden geprüft, sobald sie näher rücken. Ändert sich die Ankunft um ≥ 5 Min, gibt es eine Korrektur.
+- **Ausfall oder Anschluss weg → AlarmKit-Wecker** + Mitteilung + Ansage, und die schnellsten Alternativen (Bus, Bahn, Zug, Fußweg) ab deinem Standort bzw. ab dem nächsten Ausstieg werden sofort gesucht. Eine Alternative antippen übernimmt sie.
+- **Ausstiegs-Hinweis** (optional als AlarmKit-Wecker), auch nach GPS nachgeführt.
+- **Sprachansagen:** Fußweg-Anweisungen optional; mit AirPods/Kopfhörern werden Ausstieg, Umstieg und Störungen angesagt (Musik wird kurz leiser).
+- **Live-Aktivität & Dynamic Island** für die Navigation: nächste Anweisung mit Entfernung, Countdown zur Abfahrt/zum Ausstieg, Ankunftszeit, Störungen.
+- **Steig-Erkennung strenger:** Ein Steig wird nur angezeigt, wenn du wirklich daran stehst (≤ 35 m, gutes GPS); „wahrscheinlich“ nur sehr nah dran – sonst gar nichts.
 
 ## Was die App kann
 
@@ -44,6 +60,7 @@ Genutzte Requests – keine API-Schlüssel:
 | `XML_TRIPSTOPTIMES_REQUEST` | Fahrtverlauf mit allen Halten |
 | `XML_GEOOBJECT_REQUEST` | Straßenverlauf einer Linie |
 | `XML_ADDINFO_REQUEST` | Verkehrsinfo: Störungen, Baustellen, Hinweise |
+| `XML_TRIP_REQUEST2` | Verbindungen A → B mit Echtzeit, Fußwegen und Verkehrsmittel-Filter |
 
 ## IPA mit GitHub Actions
 

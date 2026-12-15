@@ -7,18 +7,24 @@ struct TripOptionsView: View {
     @State private var options = TripOptions()
     var onDone: (() -> Void)? = nil
 
-    private let groups: [(String, [ModeCategory])] = [
-        ("Züge", [.ice, .intercity, .regional, .sBahn]),
-        ("Stadt", [.uBahn, .tram, .bus, .expressBus]),
-        ("Sonstiges", [.onDemand, .ferry])
+    private struct Group: Identifiable {
+        let title: String
+        let categories: [ModeCategory]
+        var id: String { title }
+    }
+
+    private let groups: [Group] = [
+        Group(title: "Züge", categories: [.ice, .intercity, .regional, .sBahn]),
+        Group(title: "Stadt", categories: [.uBahn, .tram, .bus, .expressBus]),
+        Group(title: "Sonstiges", categories: [.onDemand, .ferry])
     ]
 
     var body: some View {
         NavigationStack {
             Form {
-                ForEach(groups, id: \.0) { group in
-                    Section(group.0) {
-                        ForEach(group.1) { category in
+                ForEach(groups) { group in
+                    Section(group.title) {
+                        ForEach(group.categories) { category in
                             Toggle(isOn: binding(for: category)) {
                                 Label {
                                     Text(category.title)
