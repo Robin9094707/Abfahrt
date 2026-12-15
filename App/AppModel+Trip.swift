@@ -278,7 +278,8 @@ extension AppModel {
         if now.timeIntervalSince(lastTripActivityUpdate) > 20 || live.phase != previous.phase {
             lastTripActivityUpdate = now
             let snapshot = value
-            Task { await LiveActivityService.update(departure: snapshot.departure, checkIn: snapshot, live: live) }
+            let liveSnapshot = live
+            Task { await LiveActivityService.update(departure: snapshot.departure, checkIn: snapshot, live: liveSnapshot) }
         }
     }
 

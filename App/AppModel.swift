@@ -86,9 +86,9 @@ final class AppModel {
     @ObservationIgnored var offRouteCount = 0
 
     // Meldungen & Liniengeometrie
-    private(set) var serviceMessages: [ServiceMessage] = []
-    private(set) var messagesUpdatedAt: Date?
-    private(set) var messagesLoading = false
+    var serviceMessages: [ServiceMessage] = []
+    var messagesUpdatedAt: Date?
+    var messagesLoading = false
     @ObservationIgnored var messagesByLine: [String: [ServiceMessage]] = [:]
     @ObservationIgnored var messagesByCanonicalLine: [String: [ServiceMessage]] = [:]
     @ObservationIgnored var messagesByStop: [String: [ServiceMessage]] = [:]

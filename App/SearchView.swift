@@ -191,9 +191,13 @@ struct SearchView: View {
         defer { isSearching = false }
 
         let lineQuery = AppModel.looksLikeLine(text)
-        let lineTask = Task { () -> [LineMatch] in lineQuery ? await model.searchLines(text) : [] }
+        let lineTask = Task { () -> [LineMatch] in
+            guard lineQuery else { return [] }
+            return await model.searchLines(text)
+        }
         do {
-            let found = text.count >= 2 ? try await model.searchStops(text) : []
+            var found: [Stop] = []
+            if text.count >= 2 { found = try await model.searchStops(text) }
             let foundLines = await lineTask.value
             guard !Task.isCancelled else { return }
             withAnimation(.smooth) {
