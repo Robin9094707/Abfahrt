@@ -49,6 +49,33 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle(isOn: $model.settings.navigationExitAlert) {
+                        Label("Ausstiegs-Hinweis", systemImage: "figure.walk.arrival")
+                    }
+                    Toggle(isOn: $model.settings.navigationExitAlarm) {
+                        Label("Ausstieg als Wecker (AlarmKit)", systemImage: "alarm.waves.left.and.right")
+                    }
+                    .disabled(!model.settings.navigationExitAlert)
+                    Toggle(isOn: $model.settings.disruptionAlarm) {
+                        Label("Wecker bei Ausfall & Anschlussverlust", systemImage: "exclamationmark.triangle")
+                    }
+                    Toggle(isOn: $model.settings.voiceWalking) {
+                        Label("Gesprochene Anweisungen beim Laufen", systemImage: "speaker.wave.2")
+                    }
+                    Toggle(isOn: $model.settings.voiceOnlyWithHeadphones) {
+                        Label("Nur mit Kopfhörern", systemImage: "headphones")
+                    }
+                    .disabled(!model.settings.voiceWalking)
+                    Toggle(isOn: $model.settings.headphoneAnnouncements) {
+                        Label("Ansagen über AirPods", systemImage: "airpods")
+                    }
+                } header: {
+                    Text("Navigation")
+                } footer: {
+                    Text("Während der Navigation prüft Abfahrt laufend Echtzeit, Gleiswechsel und Ausfälle aller kommenden Abschnitte. Fällt ein Anschluss weg, klingelt ein Wecker und die schnellste Alternative mit Bus, Bahn und Fußweg wird vorgeschlagen. Sind AirPods verbunden, werden Ausstieg, Umstieg und Störungen angesagt – Fußweg-Anweisungen nur, wenn eingeschaltet.")
+                }
+
+                Section {
                     Stepper(value: $model.settings.reminderLeadMinutes, in: 1...30) {
                         Label("Vor Abfahrt: \(model.settings.reminderLeadMinutes) Min", systemImage: "alarm")
                     }

@@ -25,7 +25,12 @@ struct HereView: View {
             .navigationTitle("Abfahrt")
             .toolbar { toolbar }
             .appDestinations()
-            .safeAreaInset(edge: .bottom) { TripPill() }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 6) {
+                    NavigationPill()
+                    TripPill()
+                }
+            }
         }
         .task(id: model.hereStopID) { await autoRefresh() }
     }

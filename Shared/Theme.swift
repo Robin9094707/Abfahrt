@@ -115,6 +115,8 @@ enum DeepLink {
 
     static let trip = URL(string: "abfahrt://trip")!
     static let pinned = URL(string: "abfahrt://pinned")!
+    static let navigation = URL(string: "abfahrt://navigation")!
+    static let alternatives = URL(string: "abfahrt://alternatives")!
 
     private static func encode(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value

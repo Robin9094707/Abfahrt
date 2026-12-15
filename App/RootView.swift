@@ -10,6 +10,10 @@ struct RootView: View {
             Tab("Hier", systemImage: "location.fill", value: AppTab.here) {
                 HereView()
             }
+            Tab("Route", systemImage: "arrow.triangle.turn.up.right.diamond.fill", value: AppTab.route) {
+                PlanView()
+            }
+            .badge(model.navigation == nil ? 0 : 1)
             Tab("Karte", systemImage: "map.fill", value: AppTab.map) {
                 MapExplorerView()
             }
@@ -36,6 +40,10 @@ struct RootView: View {
             TripView()
                 .environment(model)
                 .presentationDragIndicator(.visible)
+        }
+        .fullScreenCover(isPresented: $model.showNavigation) {
+            LiveNavigationView()
+                .environment(model)
         }
         .sheet(isPresented: $model.showSettings) {
             SettingsView()

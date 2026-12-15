@@ -7,6 +7,7 @@ struct AbfahrtWidgetBundle: WidgetBundle {
         DepartureBoardWidget()
         PinnedLinesWidget()
         TripLiveActivityWidget()
+        NavigationLiveActivityWidget()
         DepartureAlarmLiveActivityWidget()
     }
 }

@@ -30,6 +30,7 @@ struct MineView: View {
                 .scrollIndicators(.hidden)
                 .refreshable { await model.refreshMine() }
             }
+            .safeAreaInset(edge: .bottom) { NavigationPill() }
             .navigationTitle("Meine")
             .appDestinations()
             .toolbar {
