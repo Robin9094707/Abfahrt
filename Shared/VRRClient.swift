@@ -112,6 +112,11 @@ struct VRRClient: Sendable {
 
     // MARK: Transport
 
+    /// Für Erweiterungen in anderen Dateien (Routenplanung).
+    func requestData(_ endpoint: String, _ parameters: [String: String], timeout: TimeInterval? = nil) async throws -> Data {
+        try await request(endpoint, parameters, timeout: timeout)
+    }
+
     private func request(_ endpoint: String, _ parameters: [String: String], timeout: TimeInterval? = nil) async throws -> Data {
         var lastError: Error = VRRError.unavailable
         var items = parameters.map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -130,7 +135,7 @@ struct VRRClient: Sendable {
                 guard let url = components.url else { throw VRRError.invalidRequest }
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? self.timeout)
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
-                request.setValue("Abfahrt-iOS/3.0", forHTTPHeaderField: "User-Agent")
+                request.setValue("Abfahrt-iOS/3.2", forHTTPHeaderField: "User-Agent")
 
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse else { throw VRRError.invalidResponse }
@@ -370,7 +375,11 @@ enum VRRParser {
         let sequence = (transportation?["locationSequence"] as? [Any])
             ?? (root["locationSequence"] as? [Any])
             ?? []
+        return journeyStops(from: sequence)
+    }
 
+    /// Halte aus `locationSequence` (Fahrtverlauf) oder `stopSequence` (Routenplanung).
+    static func journeyStops(from sequence: [Any]) -> [JourneyStop] {
         var result: [JourneyStop] = []
         for (index, value) in sequence.enumerated() {
             guard let item = value as? JSON else { continue }
