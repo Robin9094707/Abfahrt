@@ -160,6 +160,49 @@ struct ServiceMessage: Identifiable, Codable, Hashable, Sendable {
     var title: String
     var detail: String?
     var isWarning: Bool
+    var kind: String? = nil
+    var priority: String? = nil
+    var url: String? = nil
+    var validFrom: Date? = nil
+    var validTo: Date? = nil
+    /// Betroffene Liniennummern (kanonisch) und Linien-Schlüssel (`dvg:21923`).
+    var lines: [String] = []
+    var lineKeys: [String] = []
+    var stopIDs: [String] = []
+    var stopNames: [String] = []
+
+    var isHighPriority: Bool {
+        priority == "high" || priority == "veryHigh"
+    }
+
+    var symbol: String {
+        switch kind {
+        case "stopBlocking", "routeBlocking", "lineBlocking": "nosign"
+        case "stopInfo": "mappin.and.ellipse"
+        case "infrastructure": "figure.roll"
+        case "tripMessage": "exclamationmark.bubble.fill"
+        default: isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill"
+        }
+    }
+
+    var kindTitle: String {
+        switch kind {
+        case "stopBlocking": "Haltestelle gesperrt"
+        case "routeBlocking", "lineBlocking": "Umleitung"
+        case "stopInfo": "Haltestelle"
+        case "infrastructure": "Aufzug / Rolltreppe"
+        case "tripMessage": "Fahrt"
+        case "lineInfo": "Linie"
+        default: "Hinweis"
+        }
+    }
+
+    func affects(stopID: String) -> Bool { stopIDs.contains(stopID) }
+
+    func affects(_ departure: Departure) -> Bool {
+        if let key = departure.lineKey, lineKeys.contains(key) { return true }
+        return lineKeys.isEmpty && lines.contains(departure.canonicalLine)
+    }
 }
 
 // MARK: - Departure
@@ -208,6 +251,17 @@ struct Departure: Identifiable, Codable, Hashable, Sendable {
     }
 
     var canonicalLine: String { Departure.canonical(line) }
+
+    /// Netz und Liniennummer ohne Richtung, z. B. `dvg:21923`.
+    var lineKey: String? { lineID.flatMap(Departure.lineKey(fromID:)) }
+
+    static func lineKey(fromID id: String) -> String? {
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        guard parts.count >= 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        return "\(parts[0]):\(parts[1])"
+    }
 
     var shareText: String {
         var parts = ["\(line) → \(destination)", "ab \(stop.fullName)", "\(Formatting.clock(time)) Uhr"]
@@ -337,6 +391,8 @@ struct CheckIn: Codable, Hashable, Sendable {
     var exitStopID: String?
     var exitAlarmID: UUID?
     var checkedInAt: Date
+    var boardedAt: Date? = nil
+    var exitAlerted: Bool = false
 
     /// Index des Einstiegshalts innerhalb der Route.
     var boardingIndex: Int {
@@ -364,14 +420,76 @@ struct CheckIn: Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Reminders
+// MARK: - Wecker
 
-struct DepartureReminder: Identifiable, Codable, Hashable, Sendable {
+/// Intelligenter Wecker. Wird bei Verspätungen, Verfrühungen und neuem Standort neu berechnet.
+struct SmartAlarm: Identifiable, Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        /// X Minuten vor Abfahrt eines bestimmten Busses.
+        case departure
+        /// Rechtzeitig losgehen: Fußweg + Puffer vor Abfahrt.
+        case leave
+        /// Ausstieg während einer eingecheckten Fahrt.
+        case exit
+        /// Ankunft in der Nähe einer Haltestelle (per Standort).
+        case arrival
+    }
+
     let id: UUID
-    var departureID: String
-    var title: String
-    var fireDate: Date
-    var eventDate: Date
+    var kind: Kind
+    var departure: Departure?
+    var targetName: String
+    var targetCoordinate: GeoPoint?
+    var leadMinutes: Int = 3
+    var bufferMinutes: Int = 5
+    var preWarnMinutes: Int = 15
+    var radius: Double = 600
+    var walkSeconds: Double?
+    var fireDate: Date?
+    var systemAlarmID: UUID?
+    var createdAt: Date = .now
+    var firedAt: Date?
+    var lastUpdate: Date?
+    var note: String?
+
+    var eventDate: Date? { departure?.time }
+
+    var title: String {
+        switch kind {
+        case .departure, .leave:
+            if let departure { return "\(departure.line) → \(departure.destination)" }
+            return targetName
+        case .exit: return "Ausstieg \(targetName)"
+        case .arrival: return "Ankunft \(targetName)"
+        }
+    }
+
+    var kindTitle: String {
+        switch kind {
+        case .departure: "Abfahrts-Wecker"
+        case .leave: "Losgeh-Wecker"
+        case .exit: "Ausstiegs-Wecker"
+        case .arrival: "Haltestellen-Wecker"
+        }
+    }
+
+    var symbol: String {
+        switch kind {
+        case .departure: "alarm.fill"
+        case .leave: "figure.walk.departure"
+        case .exit: "bell.badge.fill"
+        case .arrival: "mappin.and.ellipse"
+        }
+    }
+
+    /// Braucht dieser Wecker laufende Standortdaten?
+    var usesLocation: Bool { kind == .arrival || kind == .exit || kind == .leave }
+
+    func isActive(at now: Date = .now) -> Bool {
+        guard firedAt == nil else { return false }
+        if let eventDate { return eventDate > now.addingTimeInterval(-5 * 60) }
+        return createdAt > now.addingTimeInterval(-12 * 3_600)
+    }
 }
 
 // MARK: - Widget
@@ -389,11 +507,34 @@ struct AppSettings: Codable, Hashable, Sendable {
     var refreshSeconds: Int = 30
     var reminderLeadMinutes: Int = 3
     var exitAlertMinutes: Int = 2
+    var leaveBufferMinutes: Int = 5
+    var preWarnMinutes: Int = 15
+    var arrivalRadius: Double = 600
+    var gpsTracking = true
     var detectPlatform = true
     var hapticsEnabled = true
     var hasOnboarded = false
 
     static let standard = AppSettings()
+
+    init() {}
+
+    /// Tolerant gegenüber neuen Feldern: fehlende Werte bekommen den Standard.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings()
+        searchRadius = try c.decodeIfPresent(Double.self, forKey: .searchRadius) ?? d.searchRadius
+        refreshSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshSeconds) ?? d.refreshSeconds
+        reminderLeadMinutes = try c.decodeIfPresent(Int.self, forKey: .reminderLeadMinutes) ?? d.reminderLeadMinutes
+        exitAlertMinutes = try c.decodeIfPresent(Int.self, forKey: .exitAlertMinutes) ?? d.exitAlertMinutes
+        leaveBufferMinutes = try c.decodeIfPresent(Int.self, forKey: .leaveBufferMinutes) ?? d.leaveBufferMinutes
+        preWarnMinutes = try c.decodeIfPresent(Int.self, forKey: .preWarnMinutes) ?? d.preWarnMinutes
+        arrivalRadius = try c.decodeIfPresent(Double.self, forKey: .arrivalRadius) ?? d.arrivalRadius
+        gpsTracking = try c.decodeIfPresent(Bool.self, forKey: .gpsTracking) ?? d.gpsTracking
+        detectPlatform = try c.decodeIfPresent(Bool.self, forKey: .detectPlatform) ?? d.detectPlatform
+        hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? d.hapticsEnabled
+        hasOnboarded = try c.decodeIfPresent(Bool.self, forKey: .hasOnboarded) ?? d.hasOnboarded
+    }
 }
 
 // MARK: - Formatting

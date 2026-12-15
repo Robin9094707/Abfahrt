@@ -37,8 +37,8 @@ struct VRRClient: Sendable {
         return VRRParser.stops(from: data, origin: point, limit: limit, sortByDistance: true)
     }
 
-    func departures(for stop: Stop, limit: Int = 40) async throws -> [Departure] {
-        let data = try await request("XML_DM_REQUEST", [
+    func departures(for stop: Stop, limit: Int = 40, at date: Date? = nil) async throws -> [Departure] {
+        var parameters = [
             "version": Self.interfaceVersion,
             "type_dm": "stop",
             "name_dm": stop.id,
@@ -46,8 +46,41 @@ struct VRRClient: Sendable {
             "useProxFootSearch": "0",
             "useRealtime": "1",
             "limit": String(limit)
+        ]
+        if let date {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "Europe/Berlin")
+            formatter.dateFormat = "yyyyMMdd"
+            parameters["itdDate"] = formatter.string(from: date)
+            formatter.dateFormat = "HHmm"
+            parameters["itdTime"] = formatter.string(from: date)
+            parameters["itdDateTimeDepArr"] = "dep"
+        }
+        let data = try await request("XML_DM_REQUEST", parameters)
+        return try VRRParser.departures(from: data, requestedStop: stop, keepPast: date != nil)
+    }
+
+    /// Fahrweg einer Linie entlang der Straßen/Schienen (mehrere Teilstücke möglich).
+    func lineGeometry(lineID: String) async throws -> [[GeoPoint]] {
+        let data = try await request("XML_GEOOBJECT_REQUEST", [
+            "version": Self.interfaceVersion,
+            "line": lineID,
+            "lineReqType": "1",
+            "returnSinglePathPerLine": "0",
+            "hideBannedLines": "1"
         ])
-        return try VRRParser.departures(from: data, requestedStop: stop)
+        return VRRParser.geometry(from: data)
+    }
+
+    /// Alle aktuellen Störungs- und Betriebsmeldungen des VRR.
+    func serviceMessages() async throws -> [ServiceMessage] {
+        let data = try await request("XML_ADDINFO_REQUEST", [
+            "version": Self.interfaceVersion,
+            "filterPublicationStatus": "current",
+            "filterValid": "1"
+        ], timeout: 40)
+        return VRRParser.serviceMessages(from: data)
     }
 
     /// Komplette Haltefolge einer Fahrt inkl. Echtzeit.
@@ -79,7 +112,7 @@ struct VRRClient: Sendable {
 
     // MARK: Transport
 
-    private func request(_ endpoint: String, _ parameters: [String: String]) async throws -> Data {
+    private func request(_ endpoint: String, _ parameters: [String: String], timeout: TimeInterval? = nil) async throws -> Data {
         var lastError: Error = VRRError.unavailable
         var items = parameters.map { URLQueryItem(name: $0.key, value: $0.value) }
         items += [
@@ -95,7 +128,7 @@ struct VRRClient: Sendable {
                 }
                 components.queryItems = items
                 guard let url = components.url else { throw VRRError.invalidRequest }
-                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? self.timeout)
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
                 request.setValue("Abfahrt-iOS/3.0", forHTTPHeaderField: "User-Agent")
 
@@ -210,7 +243,7 @@ enum VRRParser {
 
     // MARK: Departures
 
-    static func departures(from data: Data, requestedStop: Stop) throws -> [Departure] {
+    static func departures(from data: Data, requestedStop: Stop, keepPast: Bool = false) throws -> [Departure] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? JSON else { throw VRRError.malformed }
         let events = (root["stopEvents"] as? [Any] ?? []).compactMap { $0 as? JSON }
         if events.isEmpty, let message = serviceError(root) { throw VRRError.service(message) }
@@ -224,7 +257,7 @@ enum VRRParser {
         }
         let cutoff = Date().addingTimeInterval(-90)
         return result
-            .filter { $0.time >= cutoff }
+            .filter { keepPast || $0.time >= cutoff }
             .sorted { $0.time < $1.time }
     }
 
@@ -371,6 +404,60 @@ enum VRRParser {
         return result
     }
 
+    // MARK: Geometrie
+
+    static func geometry(from data: Data) -> [[GeoPoint]] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? JSON else { return [] }
+        var result: [[GeoPoint]] = []
+        for transportation in (root["transportations"] as? [Any] ?? []).compactMap({ $0 as? JSON }) {
+            for path in transportation["coords"] as? [Any] ?? [] {
+                let points = (path as? [Any] ?? []).compactMap { coordinate($0) }
+                if points.count >= 2 { result.append(points) }
+            }
+        }
+        return result
+    }
+
+    // MARK: Meldungen (ADDINFO)
+
+    static func serviceMessages(from data: Data) -> [ServiceMessage] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? JSON else { return [] }
+        let infos = root["infos"] as? JSON
+        let items = (infos?["current"] as? [Any] ?? root["infos"] as? [Any] ?? []).compactMap { $0 as? JSON }
+        var result: [ServiceMessage] = []
+        var seen = Set<String>()
+        for item in items {
+            let id = string(item["id"]) ?? UUID().uuidString
+            guard seen.insert(id).inserted else { continue }
+            let title = string(item["title"]) ?? string(item["subtitle"]) ?? string(item["urlText"]) ?? "Hinweis"
+            let content = string(item["content"]).map(stripHTML)
+            let affected = item["affected"] as? JSON ?? [:]
+            let lineItems = (affected["lines"] as? [Any] ?? []).compactMap { $0 as? JSON }
+            let stopItems = (affected["stops"] as? [Any] ?? []).compactMap { $0 as? JSON }
+            let timestamps = item["timestamps"] as? JSON
+            let validity = (timestamps?["validity"] as? [Any])?.first as? JSON
+            let priority = string(item["priority"])
+            let kind = string(item["type"])
+            result.append(ServiceMessage(
+                id: id,
+                title: stripHTML(title),
+                detail: content,
+                isWarning: priority == "high" || priority == "veryHigh" || (kind?.contains("Blocking") ?? false),
+                kind: kind,
+                priority: priority,
+                url: string(item["url"]),
+                validFrom: date(validity?["from"]),
+                validTo: date(validity?["to"]),
+                lines: lineItems.compactMap { string($0["number"]) ?? string($0["disassembledName"]) }.map(Departure.canonical),
+                lineKeys: lineItems.compactMap { string($0["id"]).flatMap(Departure.lineKey(fromID:)) },
+                stopIDs: stopItems.compactMap { string($0["id"]) },
+                stopNames: stopItems.compactMap { string($0["name"]) }
+            ))
+        }
+        let order = ["veryHigh": 0, "high": 1, "normal": 2, "low": 3, "veryLow": 4]
+        return result.sorted { (order[$0.priority ?? "normal"] ?? 2) < (order[$1.priority ?? "normal"] ?? 2) }
+    }
+
     // MARK: Mode
 
     static func transitMode(productClass: Int?, number: String, productName: String?) -> TransitMode {
@@ -446,10 +533,28 @@ enum VRRParser {
         return text
     }
 
+    private static let entities: [String: String] = [
+        "&nbsp;": " ", "&quot;": "\"", "&lt;": "<", "&gt;": ">", "&apos;": "'", "&#39;": "'",
+        "&auml;": "ä", "&ouml;": "ö", "&uuml;": "ü", "&Auml;": "Ä", "&Ouml;": "Ö", "&Uuml;": "Ü",
+        "&szlig;": "ß", "&euro;": "€", "&ndash;": "–", "&mdash;": "—", "&bdquo;": "„", "&ldquo;": "“",
+        "&rdquo;": "”", "&hellip;": "…", "&middot;": "·", "&eacute;": "é", "&amp;": "&"
+    ]
+
     static func stripHTML(_ text: String) -> String {
-        text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "  ", with: " ")
+        var result = text
+            .replacingOccurrences(of: "<br ?/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "</(p|div|li)>", with: "\n", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "<li>", with: "• ", options: .caseInsensitive)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        if result.contains("&") {
+            for (entity, value) in entities where entity != "&amp;" {
+                result = result.replacingOccurrences(of: entity, with: value)
+            }
+            result = result.replacingOccurrences(of: "&amp;", with: "&")
+        }
+        return result
+            .replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\n[ \\t]*\\n[\\s]*", with: "\n\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

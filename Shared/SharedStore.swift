@@ -12,10 +12,10 @@ enum SharedStore {
         static let recentStops = "v3.recentStops"
         static let nearbyStops = "v3.nearbyStops"
         static let checkIn = "v3.checkIn"
-        static let reminders = "v3.reminders"
+        static let alarms = "v3.alarms"
         static let snapshots = "v3.snapshots"
 
-        static let all = [settings, favoriteLines, favoriteStops, recentStops, nearbyStops, checkIn, reminders, snapshots]
+        static let all = [settings, favoriteLines, favoriteStops, recentStops, nearbyStops, checkIn, alarms, snapshots, "v3.reminders"]
         static let legacy = [
             "settings.v1", "favorites.v1", "recentStops.v1", "pinnedStopID.v1",
             "widgetSnapshot.v1", "widgetSnapshots.v2", "reminders.v1"
@@ -63,9 +63,9 @@ enum SharedStore {
         }
     }
 
-    static var reminders: [DepartureReminder] {
-        get { load([DepartureReminder].self, Key.reminders) ?? [] }
-        set { save(newValue, Key.reminders) }
+    static var alarms: [SmartAlarm] {
+        get { load([SmartAlarm].self, Key.alarms) ?? [] }
+        set { save(newValue, Key.alarms) }
     }
 
     static func snapshot(for stopID: String) -> BoardSnapshot? {
