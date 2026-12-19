@@ -13,6 +13,22 @@ struct HereView: View {
                 AmbientBackground()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        if model.checkIn == nil {
+                            NavigationLink {
+                                RideScanView()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "location.viewfinder").font(.title2).foregroundStyle(Palette.accent)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Meine Fahrt erkennen").font(.headline)
+                                        Text("Schon unterwegs? Bis zu 60 Sekunden scannen.")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }.cardPadding().glassCard(tint: Palette.accent)
+                            }.buttonStyle(.plain)
+                        }
                         content
                     }
                     .padding(.horizontal, 16)
@@ -86,9 +102,8 @@ struct HereView: View {
             if let stop = model.hereStop {
                 StopHeader(stop: stop, isHere: true)
                 if model.nearbyStops.count > 1 { stopSwitcher }
-                if model.checkIn == nil { CheckInPrompt(stop: stop) }
                 StopMessagesBanner(stop: stop)
-                BoardSection(stop: stop)
+                BoardSection(stop: stop, here: true)
                     .id(stop.id)
                 nearbyOthers(excluding: stop)
             } else {
@@ -389,7 +404,7 @@ struct StopPreviewCard: View {
     let stop: Stop
 
     var body: some View {
-        let departures = Array(model.board(for: stop).departures.prefix(3))
+        let departures = Array(model.board(for: stop).departures.filter { !model.boardPreferences.hidden.contains($0.boardMode) }.prefix(3))
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {

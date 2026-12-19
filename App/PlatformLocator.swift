@@ -29,13 +29,17 @@ struct PlatformMatch: Equatable {
     let isConfident: Bool
     let alternative: String?
     let section: String?
+    var personal: PersonalPlatform.Kind? = nil
 
     func matches(_ departure: Departure) -> Bool {
         guard let platform = departure.platform, departure.mode.usesTrack == rail else { return false }
-        return PlatformLocator.label(platform.label, rail: rail) == label
+        if personal == .bus && departure.mode != .bus && departure.mode != .replacementBus { return false }
+        let normalized = PlatformLocator.label(platform.label, rail: rail)
+        return personal == nil ? normalized == label : PersonalPlatform.clean(normalized) == label || PersonalPlatform.clean(platform.label) == label
     }
 
     var title: String {
+        if let personal { return personal.rawValue + " " + label + " · eigener Punkt" }
         let word = rail ? "Gleis" : "Steig"
         if let alternative { return "\(word) \(label) oder \(alternative)" }
         return (isConfident ? "" : "Vermutlich ") + word + " " + label

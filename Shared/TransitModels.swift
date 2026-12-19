@@ -396,10 +396,12 @@ struct CheckIn: Codable, Hashable, Sendable {
     var checkedInAt: Date
     var boardedAt: Date? = nil
     var exitAlerted: Bool = false
+    var recognizedStopID: String? = nil
 
     /// Index des Einstiegshalts innerhalb der Route.
     var boardingIndex: Int {
-        route.firstIndex(where: { $0.stopID == departure.stop.id })
+        if let recognizedStopID, let index = route.firstIndex(where: { $0.id == recognizedStopID }) { return index }
+        return route.firstIndex(where: { $0.stopID == departure.stop.id })
             ?? route.firstIndex(where: {
                 $0.name.localizedCaseInsensitiveContains(departure.stop.name)
                     || departure.stop.name.localizedCaseInsensitiveContains($0.name)

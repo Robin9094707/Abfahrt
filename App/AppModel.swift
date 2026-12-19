@@ -56,6 +56,8 @@ final class AppModel {
     var showTrip = false
     var showSettings = false
     var showCheckInPicker = false
+    var pickerHidden: Set<BoardMode> = []
+    var boardPreferences = BoardPreferences.load() { didSet { boardPreferences.save() } }
     var showAlarmPlanner = false
     var showMessages = false
     var alarmDraft: AlarmDraft?
@@ -406,6 +408,15 @@ final class AppModel {
         guard settings.detectPlatform, location.isAuthorized,
               (location.current?.speed ?? 0) < 5 else { return nil }
         let id = Self.globalStopID(stop.id)
+        if let fix = location.current, (0...20).contains(Date().timeIntervalSince(fix.timestamp)),
+           let point = location.point,
+           let mark = PersonalPlatform.closest(boardPreferences.marks.filter { $0.station == id },
+                                               at: point, accuracy: fix.horizontalAccuracy) {
+            let distance = point.distance(to: mark.point)
+            return PlatformMatch(label: mark.label, rail: mark.kind == .rail, distance: distance,
+                                 accuracy: fix.horizontalAccuracy, isConfident: distance <= 10 && fix.horizontalAccuracy <= 12,
+                                 alternative: nil, section: nil, personal: mark.kind)
+        }
         return PlatformLocator.locate(samples: location.platformSamples, departures: departures,
                                       layout: StationLayout.all[id], personal: personalSigns[id] ?? [])
     }
@@ -607,6 +618,7 @@ final class AppModel {
         await endNavigation()
         SharedStore.resetAll()
         personalSigns = [:]
+        boardPreferences = BoardPreferences()
         savedPlaces = []
         recentPlaces = []
         tripOptions = TripOptions()
