@@ -109,6 +109,7 @@ jobs:
             exit 1
           fi
 
+          test -s "$APP/VRRIndex.json"
           mkdir -p Payload
           cp -R "$APP" Payload/
           /usr/bin/zip -qry Abfahrt-unsigned.ipa Payload
