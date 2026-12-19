@@ -2,6 +2,8 @@ name: Build Abfahrt IPA
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['build/abfahrt-3.3.0-7']
 
 permissions:
   contents: read
