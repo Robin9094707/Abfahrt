@@ -13,6 +13,7 @@ struct RouteMap: View {
     var street: StreetRoute? = nil
     /// Per GPS ermittelte Position (während einer eingecheckten Fahrt).
     var livePosition: GeoPoint? = nil
+    var cancelled = false
 
     @State private var position: MapCameraPosition = .automatic
 
@@ -25,7 +26,8 @@ struct RouteMap: View {
 
         TimelineView(.periodic(from: .now, by: 5)) { context in
             let progress = TripProgress.compute(route: route, at: context.date)
-            let vehicle = livePosition ?? vehiclePosition(progress)
+            let underway = progress.lastPassedIndex >= 0 && progress.lastPassedIndex < route.count - 1
+            let vehicle = cancelled ? nil : (livePosition ?? (underway ? vehiclePosition(progress) : nil))
             Map(position: $position) {
                 UserAnnotation()
 
@@ -57,7 +59,7 @@ struct RouteMap: View {
                         .tint(Palette.accent)
                 }
 
-                if let vehicle, livePosition != nil || (progress.lastPassedIndex >= 0 && progress.lastPassedIndex < route.count - 1) {
+                if let vehicle {
                     Annotation("Fahrzeug", coordinate: vehicle.clCoordinate, anchor: .center) {
                         VehicleMarker(mode: mode, isLive: livePosition != nil)
                     }
@@ -69,7 +71,12 @@ struct RouteMap: View {
                 MapUserLocationButton()
                 MapCompass()
             }
-            .onChange(of: vehicle?.latitude) { _, _ in
+            .onChange(of: followVehicle) { _, enabled in
+                if enabled, let vehicle {
+                    position = .camera(MapCamera(centerCoordinate: vehicle.clCoordinate, distance: 2_000))
+                } else if !enabled { fit() }
+            }
+            .onChange(of: vehicle, initial: true) { _, _ in
                 if followVehicle, let vehicle {
                     withAnimation(.smooth(duration: 1.2)) {
                         position = .camera(MapCamera(centerCoordinate: vehicle.clCoordinate, distance: 2_000))
@@ -77,7 +84,7 @@ struct RouteMap: View {
                 }
             }
         }
-        .onAppear { fit() }
+        .onAppear { if !followVehicle || livePosition == nil { fit() } }
         .onChange(of: route.count) { _, _ in fit() }
         .onChange(of: street?.path.length) { _, _ in fit() }
     }

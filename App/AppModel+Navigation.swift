@@ -261,10 +261,13 @@ extension AppModel {
         planOrigin = .currentLocation
         planDate = nil
         planArriveBy = false
-        plan(to: place)
-        while planLoading { try? await Task.sleep(for: .milliseconds(150)) }
-        if let best = planResults.filter({ !$0.hasBrokenConnection && ($0.departure ?? .distantFuture) > Date().addingTimeInterval(-60) })
-            .min(by: { ($0.arrival ?? .distantFuture) < ($1.arrival ?? .distantFuture) }) {
+        planDestination = place
+        rememberPlace(place)
+        selectedTab = .route
+        let expected = planGeneration + 1
+        await planTrips()
+        guard !Task.isCancelled, expected == planGeneration, planDestination == place else { return }
+        if let best = Journey.recommended(in: planResults, options: tripOptions, now: Date()) {
             await startNavigation(best)
         }
     }
@@ -305,6 +308,7 @@ extension AppModel {
         cancelExitAlarm()
         navigation = session
         navProblems = []
+        navAlternativeSource = nil
         navAlternatives = []
         navAlerted = []
         navAnnounced = []
@@ -331,6 +335,7 @@ extension AppModel {
         navigation = nil
         navState = nil
         navProblems = []
+        navAlternativeSource = nil
         navAlternatives = []
         walkGuide = nil
         navLegGeometry = [:]
@@ -1252,62 +1257,111 @@ extension AppModel {
         if !isActive { Task { await NotificationService.post(id: "nav-arrival-shift", title: "Ankunft aktualisiert", body: text) } }
     }
 
-    /// Sucht die schnellsten Alternativen ab dem aktuellen Standort oder dem nächsten Ausstieg.
     func searchAlternatives(automatic: Bool) async {
         guard let session = navigation, !navAlternativesLoading else { return }
         navAlternativesLoading = true
+        navAlternativeSource = nil
+        navAlternatives = []
         defer { navAlternativesLoading = false }
-        let journey = session.journey
         let index = session.legIndex
-        var origin: Place
-        var when = Date()
-        var prefix: [TripLeg] = []
-        if let leg = journey.legs[safe: index], !leg.isWalk, session.boardedLeg == index {
-            // Im Fahrzeug: ab dem Ausstieg weiter.
-            if let id = leg.destination.stopID {
-                origin = Place(id: id, kind: .stop, name: leg.destination.name, coordinate: leg.destination.coordinate)
-            } else if let coordinate = leg.destination.coordinate {
-                origin = .coordinate(coordinate, name: leg.destination.name)
-            } else {
-                origin = .currentLocation
-            }
-            when = navState?.legETA ?? leg.arrival ?? .now
-            prefix = Array(journey.legs[...index])
-        } else if location.freshPoint(maxAge: 180) != nil {
-            origin = .currentLocation
-        } else if let leg = journey.legs[safe: index], let id = leg.origin.stopID {
-            origin = Place(id: id, kind: .stop, name: leg.origin.name, coordinate: leg.origin.coordinate)
+        guard let leg = session.journey.legs[safe: index] else { return }
+        let point = location.freshPoint(maxAge: 180)
+        let starts: [DiversionStart]
+        if session.boardedLeg == index && !leg.isWalk {
+            starts = DiversionStart.exits(session: session, next: navState?.nextStopIndex, eta: navState?.legETA, now: .now)
         } else {
-            origin = session.origin
+            let origin: Place
+            if point != nil { origin = .currentLocation }
+            else if let id = leg.origin.stopID {
+                origin = Place(id: id, kind: .stop, name: leg.origin.name, coordinate: leg.origin.coordinate)
+            } else if let coordinate = leg.origin.coordinate {
+                origin = .coordinate(coordinate, name: leg.origin.name)
+            } else { origin = session.origin }
+            starts = [DiversionStart(place: origin, time: Date().addingTimeInterval(-30), prefix: [])]
         }
-        do {
-            let results = try await client.trips(
-                from: origin,
-                to: session.destination,
-                currentLocation: location.freshPoint(maxAge: 300) ?? location.point,
-                at: when,
-                options: session.options,
-                count: 6
-            )
-            let usable = results.filter { !$0.hasBrokenConnection && ($0.departure ?? .distantPast) > when.addingTimeInterval(-60) }
-            let merged = usable.map { alternative -> Journey in
-                guard !prefix.isEmpty else { return alternative }
-                var legs = prefix + alternative.legs
-                for i in legs.indices { legs[i].id = "\(i)" }
-                return Journey(id: Journey.signature(legs), legs: legs, interchanges: legs.filter { !$0.isWalk }.count - 1)
+        let client = self.client
+        let batches = await withTaskGroup(of: [Journey]?.self, returning: [[Journey]].self) { group in
+            for start in starts {
+                group.addTask {
+                    guard let results = try? await client.trips(from: start.place, to: session.destination,
+                        currentLocation: point, at: start.time, options: session.options, count: 6) else { return nil }
+                    return results.compactMap { start.merge($0, session: session) }
+                }
             }
-            navAlternatives = merged.sorted { ($0.arrival ?? .distantFuture) < ($1.arrival ?? .distantFuture) }
-            if automatic, isActive, !navAlternatives.isEmpty { showAlternatives = true }
-            if automatic, let best = navAlternatives.first, let arrival = best.arrival {
-                speakTransit("Schnellste Alternative: Ankunft \(Formatting.clock(arrival)).")
+            var batches: [[Journey]] = []
+            for await batch in group {
+                if let batch { batches.append(batch) }
             }
-        } catch {
-            if !automatic { showToast(error.localizedDescription, symbol: "exclamationmark.triangle.fill") }
+            return batches
         }
+        guard !Task.isCancelled, let current = navigation, current.startedAt == session.startedAt,
+              current.legIndex == index, current.journey.id == session.journey.id,
+              current.boardedLeg == session.boardedLeg else { return }
+        if batches.isEmpty && !starts.isEmpty {
+            showToast("VRR konnte keine Routen laden", symbol: "wifi.exclamationmark")
+        }
+        var seen = Set<String>()
+        navAlternativeSource = session
+        navAlternatives = batches.flatMap { $0 }
+            .filter { $0.id != session.journey.id && alternativeIsCurrent($0) }
+            .sorted { ($0.arrival ?? .distantFuture) < ($1.arrival ?? .distantFuture) }
+            .filter { seen.insert($0.id).inserted }
+        if automatic, let best = navAlternatives.first {
+            if isActive { showAlternatives = true }
+            speakTransit(alternativeAdvice(best))
+        }
+    }
+
+    private func alternativeIsCurrent(_ journey: Journey) -> Bool {
+        guard let source = navAlternativeSource, let current = navigation,
+              current.startedAt == source.startedAt, current.legIndex == source.legIndex,
+              current.journey.id == source.journey.id, current.boardedLeg == source.boardedLeg else { return false }
+        let index = current.legIndex
+        let riding = current.boardedLeg == index
+        if riding {
+            guard let ride = journey.legs[safe: index], let eta = ride.arrival, eta > Date(),
+                  let active = current.journey.legs[safe: index] else { return false }
+            if let next = navState?.nextStopIndex, !ride.stops.isEmpty, ride.stops.count <= next { return false }
+            if let stop = active.stops.first(where: { $0.stopID == ride.destination.stopID }),
+               stop.isCancelled || (stop.estimatedArrival ?? eta) > eta.addingTimeInterval(60) { return false }
+        }
+        let remaining = journey.legs.dropFirst(riding ? index + 1 : 0)
+        if let next = remaining.first(where: { !$0.isWalk }), let time = next.departure {
+            guard time > Date() else { return false }
+        }
+        return true
+    }
+
+    func alternativeAdvice(_ journey: Journey) -> String {
+        guard let session = navigation else { return "" }
+        var parts: [String] = []
+        var start = 0
+        if session.boardedLeg == session.legIndex, let ride = journey.legs[safe: session.legIndex] {
+            parts.append("In \(ride.destination.name) aussteigen.")
+            start = session.legIndex + 1
+        }
+        if let next = journey.legs.dropFirst(start).first(where: { !$0.isWalk }) {
+            let time = next.departure.map { " um " + Formatting.clock($0) } ?? ""
+            let platform = next.origin.platform.map { ", \(next.mode.platformWord) \($0)" } ?? ""
+            parts.append("\(next.badgeLine)\(time) ab \(next.origin.name)\(platform).")
+        } else { parts.append("Zu Fuß weiter zum Ziel.") }
+        if let arrival = journey.arrival {
+            parts.append("Ankunft \(Formatting.clock(arrival)).")
+            if !session.journey.hasBrokenConnection, let original = navState?.arrivalETA ?? session.journey.arrival {
+                let minutes = Int(original.timeIntervalSince(arrival) / 60)
+                if minutes > 0 { parts.append("\(minutes) Min früher.") }
+            }
+        }
+        return parts.joined(separator: " ")
     }
 
     /// Übernimmt eine Alternative als neue Route.
     func acceptAlternative(_ journey: Journey) async {
+        guard alternativeIsCurrent(journey) else {
+            showToast("Fahrt hat sich geändert. Suche erneut …", symbol: "arrow.clockwise")
+            await searchAlternatives(automatic: false)
+            return
+        }
         guard var session = navigation else { return }
         let riding = session.boardedLeg == session.legIndex && !(session.journey.legs[safe: session.legIndex]?.isWalk ?? true)
         session.journey = journey
@@ -1323,12 +1377,15 @@ extension AppModel {
         navProblems = []
         navMissedLeg = nil
         navLateProblem = nil
+        navAlternativeSource = nil
         navAlternatives = []
         navLegGeometry = [:]
         navLastAlong = [:]
         walkGuide = nil
         navWalkRouteLoading = nil
         navAwaySince = nil
+        navAlerted = []
+        navSmoothedDelta = nil
         navAnnounced = navAnnounced.filter { $0 == "arrived" }
         navLastAnnouncedArrival = journey.arrival
         showAlternatives = false

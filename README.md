@@ -1,7 +1,20 @@
-# Abfahrt 3.2.1
+# Abfahrt 3.3.0
 
 Native iOS-App für Live-Abfahrten im VRR – tiefschwarzes, ruhiges Design mit Liquid Glass nur dort, wo es hingehört (Tab-Leiste, schwebende Bedienelemente).
 **Kein eigener Server:** Das iPhone (und die Widgets) fragen die öffentliche VRR-Schnittstelle direkt ab.
+
+## Neu in 3.3.0 (Build 7)
+
+- In der Suche zwischen „In der Nähe“ und „Ganzer VRR“ wechseln. Linie oder Zugnummer eingeben, Halt auswählen und bei Bedarf „Später abfahren“ aktivieren. Die App lädt die Abfahrtstafel für diesen Halt und aktualisiert die aktuelle Ansicht frühestens nach 30 Sekunden. Fernzüge werden an ausgewählten Bahnhöfen gesucht. Eine leere Tafel bedeutet keinen Ausfall.
+- Das Fragezeichen in der Suche und die Einstellungen öffnen die Symbollegende. In den Fahrtdetails erscheinen Zugnummer und Betriebshinweise, sofern übermittelt.
+- „Fahrt folgen“ bewegt die Karte mit der geschätzten Position. Die Beschriftung unterscheidet VRR-Prognosen und Fahrplan. Beim Check-in stammt GPS vom eigenen iPhone. Es ist kein Fahrzeug-GPS-Feed angebunden.
+- Die Empfehlung berücksichtigt das Routenziel, Ausfälle, Umstiege und Fußwege. Bei einem Umstieg mit weniger als zwei Minuten Reserve erhält die Verbindung vier Minuten Aufschlag für die Bewertung. Alle angezeigten Uhrzeiten bleiben unverändert.
+- Bei Ausfall oder Anschlussverlust während der Fahrt vergleicht Abfahrt den vorgesehenen Ausstieg mit bis zu drei kommenden Halten. Die Suche plant zwei Minuten zum Wechseln ein. Ausstieg, Weiterfahrt und Ankunft erscheinen als Vorschlag. Erst ein Antippen ändert die Route.
+- Feste Breiten für beide Seiten der kompakten Dynamic Island bei Check-in, Navigation und Wecker. Die Kennungen der App und die Speicherorte bleiben unverändert. Neue Felder in gespeicherten Abfahrten sind optional.
+
+### Linienverzeichnis aktualisieren
+
+Quelle ist der [GTFS-Datensatz der Verkehrsverbund Rhein-Ruhr AöR](https://www.opendata-oepnv.de/dataset/496eea5d-d6ef-4dc2-aeb0-d15c4fbf3178/resource/313f89c6-31aa-4cd1-a79a-2f76da151b83/download/google_transit.zip), Soll-Fahrplandaten NRW vom 03.12.2026, Creative Commons Attribution. Der abgeleitete Index enthält Linien, Zugnummern und Halte in NRW aus dem Verbundfeed. Varianten und grenzüberschreitende Linien können zusätzliche Halte enthalten. Er enthält keine aktuellen Betriebszeiten. Nach einem Fahrplanwechsel mit dem neuen Feed `python3 Tools/build_index.py google_transit.zip` ausführen und den Quellenstand aktualisieren.
 
 ## Neu in 3.2.1: Navigation überarbeitet
 

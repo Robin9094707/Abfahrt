@@ -659,14 +659,20 @@ struct AlternativesSheet: View {
                                 action: { Task { await model.searchAlternatives(automatic: false) } }
                             )
                         } else {
-                            Text("Sortiert nach Ankunft. Live-Daten inklusive.")
+                            Text("Nach Ankunft sortiert · Prognosen, soweit verfügbar")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             ForEach(Array(model.navAlternatives.enumerated()), id: \.element.id) { index, journey in
                                 Button {
                                     Task { await model.acceptAlternative(journey) }
                                 } label: {
-                                    JourneyCard(journey: journey, highlight: index == 0 ? "Schnellste Alternative" : nil)
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Label(model.alternativeAdvice(journey), systemImage: "arrow.triangle.branch")
+                                            .font(.subheadline.weight(.semibold))
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        JourneyCard(journey: journey, highlight: index == 0 ? "Früheste Ankunft" : nil)
+                                    }
                                 }
                                 .buttonStyle(.pressable)
                             }

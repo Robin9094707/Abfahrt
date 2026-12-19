@@ -20,7 +20,8 @@ struct TripLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     TripTimer(state: context.state)
-                        .font(.title2.weight(.bold))
+                        .font(.title3.weight(.bold))
+                        .lineLimit(1).minimumScaleFactor(0.65).frame(width: 76)
                         .foregroundStyle(tint)
                         .padding(.trailing, 4)
                 }
@@ -45,10 +46,11 @@ struct TripLiveActivityWidget: Widget {
                 }
                 .font(.caption)
                 .foregroundStyle(tint)
+                .compactIslandSlot()
             } compactTrailing: {
                 TripTimer(state: context.state)
                     .font(.caption.weight(.bold))
-                    .frame(maxWidth: 52)
+                    .compactIslandSlot()
             } minimal: {
                 Image(systemName: context.attributes.mode.symbol)
                     .foregroundStyle(tint)
@@ -63,11 +65,12 @@ struct TripTimer: View {
     let state: TripActivityAttributes.ContentState
 
     var body: some View {
+        let now = Date()
         let target = targetDate
         if state.isCancelled {
             Text("Ausfall").foregroundStyle(Palette.cancel)
-        } else if let target, target > .now {
-            Text(timerInterval: Date.now...target, countsDown: true, showsHours: false)
+        } else if let target, target > now {
+            Text(timerInterval: now...target, countsDown: true, showsHours: false)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
         } else {
@@ -170,5 +173,16 @@ struct LockScreenTripView: View {
         }
         .padding(16)
         .foregroundStyle(.white)
+    }
+}
+
+extension View {
+    /// Timer-Text nimmt sonst die gesamte angebotene Breite der Insel ein.
+    func compactIslandSlot() -> some View {
+        lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+            .frame(width: 46, height: 22)
+            .clipped()
     }
 }

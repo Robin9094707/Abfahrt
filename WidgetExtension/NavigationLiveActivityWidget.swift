@@ -21,7 +21,8 @@ struct NavigationLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 0) {
                         NavCountdown(state: state)
-                            .font(.title2.weight(.bold))
+                            .font(.title3.weight(.bold))
+                            .lineLimit(1).minimumScaleFactor(0.65).frame(width: 76)
                             .foregroundStyle(tint)
                         Text(state.countdownLabel)
                             .font(.caption2)
@@ -74,10 +75,11 @@ struct NavigationLiveActivityWidget: Widget {
                 }
                 .font(.caption)
                 .foregroundStyle(tint)
+                .compactIslandSlot()
             } compactTrailing: {
                 NavCountdown(state: state)
                     .font(.caption.weight(.bold))
-                    .frame(maxWidth: 52)
+                    .compactIslandSlot()
             } minimal: {
                 Image(systemName: state.phase == .problem ? "exclamationmark.triangle.fill" : state.symbol)
                     .foregroundStyle(tint)
@@ -115,8 +117,9 @@ struct NavCountdown: View {
     let state: NavigationActivityAttributes.ContentState
 
     var body: some View {
-        if let target = state.countdownTo, target > .now {
-            Text(timerInterval: Date.now...target, countsDown: true, showsHours: target.timeIntervalSinceNow >= 3_600)
+        let now = Date()
+        if let target = state.countdownTo, target > now {
+            Text(timerInterval: now...target, countsDown: true, showsHours: target.timeIntervalSinceNow >= 3_600)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
         } else if state.phase == .arrived {

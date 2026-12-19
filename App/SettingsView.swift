@@ -12,6 +12,12 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    NavigationLink { SymbolLegend() } label: {
+                        Label("Symbollegende", systemImage: "list.bullet.rectangle")
+                    }
+                }
+
+                Section {
                     Toggle(isOn: $model.settings.detectPlatform) {
                         Label("Steig automatisch erkennen", systemImage: "location.fill.viewfinder")
                     }

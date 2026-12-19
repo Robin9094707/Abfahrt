@@ -120,6 +120,7 @@ final class AppModel {
     var navigation: NavigationSession?
     var navState: NavState?
     var navProblems: [NavProblem] = []
+    @ObservationIgnored var navAlternativeSource: NavigationSession?
     var navAlternatives: [Journey] = []
     var navAlternativesLoading = false
     var showNavigation = false

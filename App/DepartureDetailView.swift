@@ -9,6 +9,7 @@ struct DepartureDetailView: View {
     @State private var loadingRoute = true
     @State private var walkTarget: WalkTarget?
     @State private var checkingIn = false
+    @State private var follow = false
     @State private var street: StreetRoute?
 
     init(departure: Departure) {
@@ -363,17 +364,28 @@ struct DepartureDetailView: View {
                 mode: departure.mode,
                 boardingIndex: boardingIndex,
                 platformCoordinate: departure.platform?.coordinate,
-                street: street
+                followVehicle: follow,
+                street: street,
+                cancelled: departure.isCancelled
             )
             .frame(height: 280)
             .clipShape(.rect(cornerRadius: 28, style: .continuous))
             .overlay(alignment: .topLeading) {
-                Label(street?.streetLegCount ?? 0 > 0 ? "Straßenverlauf · Position geschätzt" : "Position geschätzt", systemImage: "location.north.line.fill")
+                Label(positionSource, systemImage: "clock")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .glassEffect(.regular, in: .capsule)
                     .padding(10)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if !departure.isCancelled {
+                    Button {
+                        follow.toggle()
+                    } label: {
+                        Label(follow ? "Übersicht" : "Fahrt folgen", systemImage: follow ? "map" : "scope")
+                    }.buttonStyle(.glass).padding(10)
+                }
             }
             .transition(.opacity.combined(with: .scale(scale: 0.97)))
         }
@@ -398,12 +410,24 @@ struct DepartureDetailView: View {
         .animation(.smooth, value: route.count)
     }
 
+    private var positionSource: String {
+        if departure.isCancelled { return "Fahrt fällt aus" }
+        let forecast = route.contains { $0.estimatedArrival != nil || $0.estimatedDeparture != nil }
+        return forecast ? "Geschätzt · VRR-Prognose" : "Geschätzt · Fahrplan"
+    }
+
     private var facts: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let number = departure.trainNumber {
+                fact("Zugnummer", [departure.trainType, number].compactMap { $0 }.joined(separator: " "), "number")
+            }
             if let origin = departure.origin { fact("Start", origin, "flag") }
             if let name = departure.trainName ?? departure.lineName { fact("Name", name, "textformat") }
             if let operatorName = departure.operatorName { fact("Betreiber", operatorName, "building.2") }
             fact("Daten", departure.isRealtime ? "Echtzeit" : "Soll-Fahrplan", "dot.radiowaves.left.and.right")
+            ForEach(Array((departure.serviceHints ?? []).enumerated()), id: \.offset) { _, hint in
+                Label(hint, systemImage: "info.circle").font(.footnote)
+            }
             Text("Daten: Verkehrsverbund Rhein-Ruhr · ohne Gewähr")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)

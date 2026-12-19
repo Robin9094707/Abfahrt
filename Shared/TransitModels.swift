@@ -228,6 +228,9 @@ struct Departure: Identifiable, Codable, Hashable, Sendable {
     var numericStopID: String?
     var operatorName: String?
     var trainName: String?
+    var trainNumber: String? = nil
+    var trainType: String? = nil
+    var serviceHints: [String]? = nil
 
     var time: Date { estimatedTime ?? plannedTime }
     var delayMinutes: Int { Int((time.timeIntervalSince(plannedTime) / 60).rounded()) }

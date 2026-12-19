@@ -21,6 +21,7 @@ struct DepartureAlarmLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     timer(context).font(.title3.bold()).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.65).frame(width: 76)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: 9) {
@@ -30,8 +31,10 @@ struct DepartureAlarmLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 Text(metadata(context).line).font(.caption.bold()).foregroundStyle(metadata(context).mode.tint)
+                    .compactIslandSlot()
             } compactTrailing: {
                 timer(context).font(.caption.bold()).monospacedDigit()
+                    .compactIslandSlot()
             } minimal: {
                 Image(systemName: "alarm.fill").foregroundStyle(metadata(context).mode.tint)
             }

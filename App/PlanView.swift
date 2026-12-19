@@ -300,6 +300,10 @@ struct PlanView: View {
 
     private func highlight(for journey: Journey) -> String? {
         let candidates = model.planResults.filter { !$0.hasBrokenConnection && ($0.departure ?? .distantPast) > Date().addingTimeInterval(-60) }
+        if Journey.recommended(in: candidates, options: model.tripOptions, now: Date(),
+                               arriveBy: model.planArriveBy ? model.planDate : nil)?.id == journey.id {
+            return "Empfohlen"
+        }
         if let fastest = candidates.min(by: { $0.duration < $1.duration }), fastest.id == journey.id, candidates.count > 1 { return "Am schnellsten" }
         if let earliest = candidates.min(by: { ($0.arrival ?? .distantFuture) < ($1.arrival ?? .distantFuture) }), earliest.id == journey.id, candidates.count > 1 {
             return "Früheste Ankunft"

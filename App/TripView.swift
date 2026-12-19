@@ -253,7 +253,7 @@ struct TripView: View {
 
     private func phaseTitle(_ phase: TripLive.Phase?, waiting: Bool) -> String {
         switch phase {
-        case .riding: "IM BUS · PER GPS"
+        case .riding: "UNTERWEGS"
         case .missed: "VERPASST?"
         case .arrived: "ANGEKOMMEN"
         default: waiting ? "WARTEN AUF ABFAHRT" : "UNTERWEGS"
@@ -265,7 +265,7 @@ struct TripView: View {
         if model.settings.gpsTracking, let live, live.phase == .riding {
             HStack(spacing: 4) {
                 Image(systemName: "location.fill")
-                Text("GPS")
+                Text("iPhone-GPS")
             }
             .font(.caption2.weight(.bold))
             .foregroundStyle(Palette.live)

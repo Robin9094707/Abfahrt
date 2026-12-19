@@ -103,3 +103,52 @@ final class TripPlanTests: XCTestCase {
         XCTAssertEqual(places.first?.kind, .address)
     }
 }
+
+extension TripPlanTests {
+    func testRecommendationBalancesRiskAndArrival() throws {
+        let safe = try XCTUnwrap(VRRParser.journeys(from: fixture).first)
+        let now = try XCTUnwrap(safe.departure)
+        var tight = safe
+        tight.id = "tight"
+        tight.legs[2].origin.estimated = tight.legs[2].origin.planned?.addingTimeInterval(-60)
+        tight.legs[2].destination.estimated = tight.legs[2].destination.planned?.addingTimeInterval(-60)
+        XCTAssertEqual(Journey.recommended(in: [tight, safe], options: TripOptions(), now: now)?.id, safe.id)
+        tight.legs[2].isCancelled = true
+        XCTAssertNil(Journey.recommended(in: [tight], options: TripOptions(), now: now))
+        XCTAssertNil(Journey.recommended(in: [safe], options: TripOptions(), now: now.addingTimeInterval(120)))
+        XCTAssertNil(Journey.recommended(in: [safe], options: TripOptions(), now: now, arriveBy: now))
+    }
+
+    func testEarlyExitPreservesBoardingAndTrimsGeometry() throws {
+        var journey = try XCTUnwrap(VRRParser.journeys(from: fixture).first)
+        let now = try XCTUnwrap(journey.legs[1].departure)
+        let path = RoutePath(journey.legs[1].path)
+        var stops: [JourneyStop] = []
+        for i in 0...3 {
+            let point = path.point(at: path.length * Double(i) / 3.0)
+            let time = now.addingTimeInterval(Double(i) * 600)
+            stops.append(JourneyStop(id: String(i), stopID: "de:05112:\(i)", name: "Halt \(i)",
+                        coordinate: point, plannedArrival: time, isCancelled: i == 1))
+        }
+        journey.legs[1].stops = stops
+        let session = NavigationSession(journey: journey, origin: .currentLocation, destination: .currentLocation,
+                                        options: TripOptions(), startedAt: now, legIndex: 1, boardedLeg: 1)
+        let exits = DiversionStart.exits(session: session, next: 1, eta: nil, now: now)
+        XCTAssertEqual(exits.count, 2)
+        let exit = try XCTUnwrap(exits.last)
+        XCTAssertEqual(exit.place.name, "Halt 2")
+        XCTAssertEqual(exit.time, now.addingTimeInterval(1320))
+        let ride = try XCTUnwrap(exit.prefix.last)
+        XCTAssertEqual(ride.stops.count, 3)
+        XCTAssertLessThan(RoutePath(ride.path).length, path.length)
+        XCTAssertEqual(ride.tripCode, journey.legs[1].tripCode)
+        XCTAssertEqual(DiversionStart.exits(session: session, next: 3, eta: nil, now: now).count, 1)
+        var onward = Journey(id: "new", legs: [journey.legs[2]], interchanges: 0)
+        XCTAssertEqual(exit.merge(onward, session: session)?.legs[1].destination.name, "Halt 2")
+        onward.legs[0].origin.estimated = exit.time.addingTimeInterval(-60)
+        XCTAssertNil(exit.merge(onward, session: session))
+        onward.legs[0].origin.estimated = nil
+        onward.legs[0].isCancelled = true
+        XCTAssertNil(exit.merge(onward, session: session))
+    }
+}

@@ -26,8 +26,8 @@ extension AppModel {
     /// Erkennt Eingaben wie „923“, „U79“, „SB 30“, „S1“, „RE 3“, „NE7“.
     static func looksLikeLine(_ query: String) -> Bool {
         let compact = query.uppercased().replacingOccurrences(of: " ", with: "")
-        guard (1...6).contains(compact.count), compact.contains(where: \.isNumber) else { return compact == "SEV" }
-        return compact.range(of: "^[A-Z]{0,3}[0-9]{1,4}[A-Z]?$", options: .regularExpression) != nil
+        guard (1...8).contains(compact.count), compact.contains(where: \.isNumber) else { return compact == "SEV" }
+        return compact.range(of: "^[A-Z]{0,3}[0-9]{1,5}[A-Z]?$", options: .regularExpression) != nil
     }
 
     /// Sucht eine Linie an den nächsten Haltestellen – getrennt nach Richtung.

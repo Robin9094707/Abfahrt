@@ -3,6 +3,7 @@ import SwiftUI
 /// Suche nach Linien, Zielen und Haltestellen – mit Fokus auf das, was in deiner Nähe fährt.
 struct SearchView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("networkSearch") private var network = false
     @State private var query = ""
     @State private var stops: [Stop] = []
     @State private var lines: [LineMatch] = []
@@ -18,7 +19,16 @@ struct SearchView: View {
                 AmbientBackground()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        if trimmed.isEmpty {
+                        Picker("Suchbereich", selection: $network) {
+                            Text("In der Nähe").tag(false)
+                            Text("Ganzer VRR").tag(true)
+                        }.pickerStyle(.segmented)
+                        if network && trimmed.isEmpty {
+                            StateCard(symbol: "train.side.front.car", title: "Linien und Züge im VRR",
+                                      message: "Suche ohne Standort nach RE 1, S 1, U79, 934 oder einer Zugnummer. Du kannst auch direkt einen Bahnhof eingeben.")
+                        } else if network && isLineQuery {
+                            NetworkSearchView(query: trimmed).id(trimmed)
+                        } else if trimmed.isEmpty {
                             suggestions
                         } else {
                             results
@@ -32,8 +42,15 @@ struct SearchView: View {
             }
             .navigationTitle("Suche")
             .searchable(text: $query, prompt: "Linie, Ziel oder Haltestelle")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { SymbolLegend() } label: {
+                        Label("Symbollegende", systemImage: "questionmark.circle")
+                    }
+                }
+            }
             .appDestinations()
-            .task(id: query) { await search() }
+            .task(id: String(network) + query) { await search() }
         }
     }
 
@@ -41,7 +58,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private var results: some View {
-        let destinations = isLineQuery ? [] : model.destinationMatches(trimmed)
+        let destinations = network || isLineQuery ? [] : model.destinationMatches(trimmed)
 
         if isLineQuery {
             lineResults
@@ -179,16 +196,17 @@ struct SearchView: View {
 
     private func search() async {
         let text = trimmed
-        guard !text.isEmpty else {
-            stops = []
-            lines = []
-            error = nil
+        isSearching = false
+        stops = []
+        lines = []
+        error = nil
+        guard !text.isEmpty, !(network && isLineQuery) else {
             return
         }
         try? await Task.sleep(for: .milliseconds(280))
         guard !Task.isCancelled else { return }
         isSearching = true
-        defer { isSearching = false }
+        defer { if !Task.isCancelled { isSearching = false } }
 
         let lineQuery = AppModel.looksLikeLine(text)
         let lineTask = Task { () -> [LineMatch] in
