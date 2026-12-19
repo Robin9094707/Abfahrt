@@ -2,6 +2,8 @@ name: Build Abfahrt IPA
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['build/abfahrt-3.4.0-8']
 
 permissions:
   contents: read
@@ -107,6 +109,8 @@ jobs:
             exit 1
           fi
 
+          test -s "$APP/VRRIndex.json"
+          test -s "$APP/Platforms.json"
           mkdir -p Payload
           cp -R "$APP" Payload/
           /usr/bin/zip -qry Abfahrt-unsigned.ipa Payload

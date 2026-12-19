@@ -27,8 +27,10 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Auf Wunsch sucht Abfahrt kurz nach öffentlich gesendeten Fahrzeugnamen in deiner Nähe. Die Signale werden nur lokal ausgewertet.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Abfahrt verwendet deinen Standort, um Haltestellen und Live-Abfahrten in deiner Nähe anzuzeigen. Dein Standort wird nicht gespeichert oder an eigene Server übertragen.</string>
+	<string>Abfahrt verwendet deinen Standort, um Haltestellen und Live-Abfahrten in deiner Nähe anzuzeigen. Nur wenn du ein Abschnittsschild speicherst, merkt sich die App dessen Koordinate lokal.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Während einer eingecheckten Fahrt und für Haltestellen- und Losgeh-Wecker verfolgt Abfahrt deinen Standort auch im Hintergrund, damit der Wecker zur richtigen Zeit klingelt. Dein Standort verlässt dein iPhone nicht.</string>
 	<key>NSAlarmKitUsageDescription</key>

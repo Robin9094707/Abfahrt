@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Schnell-Einchecken auf „Hier“
 
-/// „Welchen Bus nimmst du?“ – die nächsten Abfahrten am eigenen Steig als Ein-Tipp-Check-in.
+/// „Welche Fahrt nimmst du?“ – die nächsten Abfahrten am eigenen Steig als Ein-Tipp-Check-in.
 struct CheckInPrompt: View {
     @Environment(AppModel.self) private var model
     let stop: Stop
@@ -12,7 +12,7 @@ struct CheckInPrompt: View {
         if !departures.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("Welchen Bus nimmst du?", systemImage: "figure.walk.arrival")
+                    Label("Welche Fahrt nimmst du?", systemImage: "figure.walk.arrival")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button("Alle") { model.showCheckInPicker = true }
@@ -51,7 +51,7 @@ struct CheckInPrompt: View {
     private var candidates: [Departure] {
         let departures = model.board(for: stop).departures.filter { !$0.isCancelled && $0.time > .now.addingTimeInterval(-60) }
         if let match = model.detectedPlatform(for: stop, departures: departures), match.isConfident {
-            let mine = departures.filter { $0.platform?.label == match.label }
+            let mine = departures.filter(match.matches)
             if !mine.isEmpty { return Array(mine.prefix(3)) }
         }
         return Array(departures.prefix(3))
@@ -102,13 +102,13 @@ struct CheckInPicker: View {
     var body: some View {
         let departures = model.board(for: stop).departures.filter { $0.time > .now.addingTimeInterval(-90) }
         let match = model.detectedPlatform(for: stop, departures: departures)
-        let mine = match.map { m in departures.filter { $0.platform?.label == m.label } } ?? []
+        let mine = match.flatMap { m in m.isConfident ? departures.filter(m.matches) : nil } ?? []
         let others = departures.filter { d in !mine.contains(where: { $0.id == d.id }) }
 
         NavigationStack {
             List {
                 Section {
-                    Text("Tippe auf deinen Bus. Abfahrt erkennt per GPS, wann du einsteigst, und verfolgt die Fahrt bis zum Ausstieg – auch wenn der Bus schneller oder langsamer ist.")
+                    Text("Tippe auf deine Fahrt. Abfahrt erkennt per GPS, wann du einsteigst, und verfolgt die Fahrt bis zum Ausstieg – auch wenn das Fahrzeug schneller oder langsamer ist.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .listRowBackground(Color.clear)
