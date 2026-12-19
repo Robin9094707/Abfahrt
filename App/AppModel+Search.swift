@@ -88,7 +88,7 @@ extension AppModel {
         let now = Date().addingTimeInterval(-30)
         return nearbyStops.prefix(12)
             .flatMap { board(for: $0).departures }
-            .filter { $0.time > now && $0.destination.localizedCaseInsensitiveContains(text) }
+            .filter { !boardPreferences.hidden.contains($0.boardMode) && $0.time > now && $0.destination.localizedCaseInsensitiveContains(text) }
             .sorted { $0.time < $1.time }
             .filter { seen.insert("\($0.canonicalLine)|\($0.destination)|\($0.stop.id)").inserted }
             .prefix(limit)
@@ -100,7 +100,7 @@ extension AppModel {
         var seen = Set<String>()
         var result: [NearbyLine] = []
         for stop in nearbyStops.prefix(8) {
-            for departure in board(for: stop).departures where seen.insert(departure.canonicalLine).inserted {
+            for departure in board(for: stop).departures where !boardPreferences.hidden.contains(departure.boardMode) && seen.insert(departure.canonicalLine).inserted {
                 result.append(NearbyLine(line: departure.line, mode: departure.mode))
             }
         }

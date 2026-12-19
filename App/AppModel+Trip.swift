@@ -51,7 +51,7 @@ struct TripLive: Equatable, Sendable {
 extension AppModel {
     // MARK: Einchecken
 
-    func startCheckIn(_ departure: Departure, route: [JourneyStop], exitStopID: String? = nil) async {
+    func startCheckIn(_ departure: Departure, route: [JourneyStop], exitStopID: String? = nil, recognizedSegment: Int? = nil) async {
         if let old = checkIn, let exit = old.exitAlarmID, let alarm = alarms.first(where: { $0.id == exit }) {
             deleteAlarm(alarm, silent: true)
         }
@@ -59,8 +59,12 @@ extension AppModel {
         if let exitStopID, let stopID = exitStopID.split(separator: "|").last {
             value.exitStopID = route.first(where: { $0.stopID == stopID })?.id
         }
+        if let recognizedSegment, route.indices.dropLast().contains(recognizedSegment) {
+            value.boardedAt = .now
+            value.recognizedStopID = route[recognizedSegment].id
+        }
         checkIn = value
-        tripLive = TripLive()
+        tripLive = TripLive(phase: value.boardedAt == nil ? .waiting : .riding)
         tripStreet = StreetRoute.build(stops: route.map(\.coordinate), segments: [])
         tripSamples = []
         offRouteCount = 0
@@ -214,7 +218,7 @@ extension AppModel {
                 live.phase = .riding
                 value.boardedAt = now
                 tripSamples = []
-                showToast("Im Bus erkannt – Fahrt wird per GPS verfolgt", symbol: "location.fill")
+                showToast("Einstieg erkannt – Fahrt wird per GPS verfolgt", symbol: "location.fill")
                 haptic(.success)
             } else if live.phase == .waiting, !value.departure.isCancelled,
                       now > value.departure.time.addingTimeInterval(150),

@@ -6,6 +6,7 @@ import SwiftUI
 struct CheckInPrompt: View {
     @Environment(AppModel.self) private var model
     let stop: Stop
+    let hidden: Set<BoardMode>
 
     var body: some View {
         let departures = candidates
@@ -15,7 +16,7 @@ struct CheckInPrompt: View {
                     Label("Welche Fahrt nimmst du?", systemImage: "figure.walk.arrival")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Button("Alle") { model.showCheckInPicker = true }
+                    Button("Alle") { model.pickerHidden = hidden; model.showCheckInPicker = true }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Palette.accent)
                 }
@@ -49,8 +50,8 @@ struct CheckInPrompt: View {
     }
 
     private var candidates: [Departure] {
-        let departures = model.board(for: stop).departures.filter { !$0.isCancelled && $0.time > .now.addingTimeInterval(-60) }
-        if let match = model.detectedPlatform(for: stop, departures: departures), match.isConfident {
+        let departures = model.board(for: stop).departures.filter { !hidden.contains($0.boardMode) && !$0.isCancelled && $0.time > .now.addingTimeInterval(-60) }
+        if let match = model.detectedPlatform(for: stop, departures: model.board(for: stop).departures), match.isConfident {
             let mine = departures.filter(match.matches)
             if !mine.isEmpty { return Array(mine.prefix(3)) }
         }
@@ -100,8 +101,8 @@ struct CheckInPicker: View {
     let stop: Stop
 
     var body: some View {
-        let departures = model.board(for: stop).departures.filter { $0.time > .now.addingTimeInterval(-90) }
-        let match = model.detectedPlatform(for: stop, departures: departures)
+        let departures = model.board(for: stop).departures.filter { !model.pickerHidden.contains($0.boardMode) && $0.time > .now.addingTimeInterval(-90) }
+        let match = model.detectedPlatform(for: stop, departures: model.board(for: stop).departures)
         let mine = match.flatMap { m in m.isConfident ? departures.filter(m.matches) : nil } ?? []
         let others = departures.filter { d in !mine.contains(where: { $0.id == d.id }) }
 

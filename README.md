@@ -1,7 +1,15 @@
-# Abfahrt 3.4.0
+# Abfahrt 3.5.0
 
 Native iOS-App für Live-Abfahrten im VRR – tiefschwarzes, ruhiges Design mit Liquid Glass nur dort, wo es hingehört (Tab-Leiste, schwebende Bedienelemente).
 **Kein eigener Server:** Das iPhone (und die Widgets) fragen die öffentliche VRR-Schnittstelle direkt ab.
+
+## Neu in 3.5.0 (Build 9)
+
+- Auf der Abfahrtstafel unter „Standort benennen“ eigene Gleise und Steige hinterlegen. In unmittelbarer Nähe haben eindeutige eigene Punkte dieser Station Vorrang. Ein Wisch löscht sie. Der Standort wird nur beim bewussten Speichern als Markierung dauerhaft abgelegt.
+- „Filter“ steuert unter „Nur hier“ die geöffnete Tafel, unter „Dauerhaft“ den Standard aller Tafeln. ICE und IC sind getrennt. Auch die Check-in-Vorschläge berücksichtigen den Filter. Explizite Liniensuche, Widgets, laufende Fahrten, Fahrtscan und Routenplanung bleiben unabhängig.
+- „Hier“ → „Meine Fahrt erkennen“ → „Fahrt erkennen“. Bis zu 60 Sekunden im Vordergrund. Die App vergleicht GPS-Bewegung, Fahrtrichtung, Fahrplandaten und VRR-Linienverläufe. Bei Stillstand, schlechtem Empfang oder fehlenden Kandidaten ist keine Erkennung möglich. Die Ergebnisse sind Vorschläge. Aus den Suchergebnissen lassen sich Details öffnen und Fahrten übernehmen.
+- Auto-Check-in ist standardmäßig aus. Nur während eines bewusst gestarteten Scans mit aktivierter GPS-Verfolgung, stabiler Bewegung und klar führendem Treffer mit Echtzeitdaten und Liniengeometrie. Der Scan vergleicht eine begrenzte Vorauswahl. Ein parallel fahrendes Fahrzeug kann ähnlich aussehen. Es wird kein Ticket gekauft.
+- Der lokale Streckenindex enthält 36.411 gerichtete Verbindungen zwischen Halten. Er dient zur Vorauswahl der VRR-Anfragen, auch zwischen Stationen. Die Abdeckung orientiert sich am Verbundfahrplan. Fernverkehr und Umleitungen können fehlen. Datenquelle wie beim Linienverzeichnis, Verkehrsverbund Rhein-Ruhr AöR, CC BY. Erzeugung mit `python3 Tools/build_corridors.py google_transit.zip`.
 
 ## Neu in 3.4.0 (Build 8)
 

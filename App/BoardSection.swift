@@ -6,6 +6,10 @@ struct BoardSection: View {
     @Environment(AppModel.self) private var model
     let stop: Stop
 
+    var here = false
+    @State private var temporary: Set<BoardMode>?
+    @State private var filters = false
+    @State private var marking = false
     @State private var platformFilter: String?
     @State private var signs = false
     @State private var showAll = false
@@ -25,11 +29,25 @@ struct BoardSection: View {
     }
 
     var body: some View {
-        let departures = board.departures
-        let match = model.detectedPlatform(for: stop, departures: departures)
-        let pinned = model.pinnedLines(at: stop)
+        let hidden = temporary ?? model.boardPreferences.hidden
+        let departures = board.departures.filter { !hidden.contains($0.boardMode) }
+        let match = model.detectedPlatform(for: stop, departures: board.departures)
+        let pinned = model.pinnedLines(at: stop).filter { pin in
+            departures.contains { pin.matches($0) }
+        }
 
         VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                Button {
+                    filters = true
+                } label: {
+                    Label(hidden.isEmpty ? "Filter" : "Filter · \(hidden.count) aus",
+                          systemImage: hidden.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                Spacer()
+                Button("Standort benennen", systemImage: "mappin.and.ellipse") { marking = true }
+            }.font(.subheadline.weight(.semibold))
+            if here && model.checkIn == nil { CheckInPrompt(stop: stop, hidden: hidden) }
             if let match {
                 PlatformBanner(match: match)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -48,11 +66,25 @@ struct BoardSection: View {
                 platformChips(departures, match: match)
             }
 
-            boardContent(departures, match: match)
+            if departures.isEmpty && !board.departures.isEmpty {
+                StateCard(symbol: "line.3.horizontal.decrease.circle", title: "Alle Abfahrten ausgeblendet",
+                          message: "Die Filter verbergen alle aktuellen Fahrten.",
+                          actionTitle: "Nur hier alle anzeigen", action: { temporary = [] })
+            } else {
+                boardContent(departures, match: match)
+            }
         }
         .animation(.smooth(duration: 0.35), value: match)
         .animation(.smooth(duration: 0.35), value: platformFilter)
         .sensoryFeedback(.selection, trigger: platformFilter)
+        .onChange(of: platforms(departures)) { _, labels in
+            if let value = platformFilter, !labels.contains(value) { platformFilter = nil }
+        }
+        .onChange(of: model.selectedTab) { _, _ in temporary = nil }
+        .sheet(isPresented: $filters) {
+            BoardFilterView(temporary: $temporary, departures: board.departures)
+        }
+        .sheet(isPresented: $marking) { PersonalPlatformView(stop: stop) }
         .sheet(isPresented: $signs) { StationSignsView(stop: stop, tracks: tracks) }
     }
 
@@ -150,18 +182,18 @@ struct BoardSection: View {
                 let atMine = filtered.filter(match.matches)
                 let others = filtered.filter { !match.matches($0) }
                 if !atMine.isEmpty {
-                    list(title: "An deinem \(atMine.first?.mode.platformWord ?? "Steig") \(match.label)", symbol: "location.fill", departures: atMine, highlight: match.label, limit: 8, tint: Palette.accent)
+                    list(title: "An deinem \(atMine.first?.mode.platformWord ?? "Steig") \(match.label)", symbol: "location.fill", departures: atMine, highlight: match, limit: 8, tint: Palette.accent)
                 }
                 if !others.isEmpty {
                     list(title: atMine.isEmpty ? "Nächste Abfahrten" : "Andere Steige", symbol: "signpost.right.and.left", departures: others, highlight: nil, limit: showAll ? 60 : 8, tint: nil)
                 }
             } else {
-                list(title: "Nächste Abfahrten", symbol: "clock.fill", departures: filtered, highlight: match?.isConfident == true ? match?.label : nil, limit: showAll ? 60 : 14, tint: nil)
+                list(title: "Nächste Abfahrten", symbol: "clock.fill", departures: filtered, highlight: match?.isConfident == true ? match : nil, limit: showAll ? 60 : 14, tint: nil)
             }
         }
     }
 
-    private func list(title: String, symbol: String, departures: [Departure], highlight: String?, limit: Int, tint: Color?) -> some View {
+    private func list(title: String, symbol: String, departures: [Departure], highlight: PlatformMatch?, limit: Int, tint: Color?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 SectionTitle(title: title, symbol: symbol)
@@ -173,7 +205,7 @@ struct BoardSection: View {
                     NavigationLink(value: departure) {
                         DepartureRow(
                             departure: departure,
-                            highlightPlatform: highlight != nil && departure.platform?.label == highlight,
+                            highlightPlatform: highlight?.matches(departure) == true,
                             isPinned: model.isPinned(departure)
                         )
                     }
@@ -227,7 +259,7 @@ struct PlatformBanner: View {
                 }
                 Text("GPS ±\(Formatting.distance(match.accuracy)) · Beschilderung prüfen")
                     .font(.caption).foregroundStyle(.secondary)
-                if match.rail {
+                if match.rail && match.personal == nil {
                     Text("© OpenStreetMap-Mitwirkende · VRR").font(.caption2).foregroundStyle(.secondary)
                 }
             }
