@@ -7,9 +7,22 @@ struct BoardSection: View {
     let stop: Stop
 
     @State private var platformFilter: String?
+    @State private var signs = false
     @State private var showAll = false
 
     private var board: StopBoard { model.board(for: stop) }
+
+    private var tracks: [String] {
+        let id = AppModel.globalStopID(stop.id)
+        let layout = StationLayout.all[id]
+        var names = Set(layout?.edges.map(\.track) ?? [])
+        names.formUnion(layout?.signs.map(\.track) ?? [])
+        names.formUnion(model.personalSigns[id]?.map(\.track) ?? [])
+        for d in board.departures where d.mode.usesTrack {
+            if let label = d.platform?.label { names.insert(PlatformLocator.label(label, rail: true)) }
+        }
+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 
     var body: some View {
         let departures = board.departures
@@ -18,10 +31,15 @@ struct BoardSection: View {
 
         VStack(alignment: .leading, spacing: 16) {
             if let match {
-                PlatformBanner(match: match, mode: departures.first(where: { $0.platform?.label == match.label })?.mode ?? stop.primaryMode)
+                PlatformBanner(match: match)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if model.settings.detectPlatform && !tracks.isEmpty {
+                Button("Gleisabschnitte und eigene Schilder", systemImage: "signpost.right.and.left") {
+                    signs = true
+                }.font(.subheadline.weight(.semibold))
+            }
             if !pinned.isEmpty, !departures.isEmpty {
                 pinnedSection(pinned, departures: departures)
             }
@@ -35,6 +53,7 @@ struct BoardSection: View {
         .animation(.smooth(duration: 0.35), value: match)
         .animation(.smooth(duration: 0.35), value: platformFilter)
         .sensoryFeedback(.selection, trigger: platformFilter)
+        .sheet(isPresented: $signs) { StationSignsView(stop: stop, tracks: tracks) }
     }
 
     // MARK: Angepinnte Linien
@@ -69,7 +88,7 @@ struct BoardSection: View {
                 chip(title: "Alle", symbol: "square.grid.2x2", value: nil, isHere: false)
                 ForEach(platforms(departures), id: \.self) { label in
                     let word = departures.first(where: { $0.platform?.label == label })?.mode.platformWord ?? "Steig"
-                    chip(title: "\(word) \(label)", symbol: nil, value: label, isHere: match?.label == label)
+                    chip(title: "\(word) \(label)", symbol: nil, value: label, isHere: match?.isConfident == true && match?.label == label)
                 }
             }
             .padding(.vertical, 2)
@@ -128,8 +147,8 @@ struct BoardSection: View {
         } else {
             let filtered = platformFilter.map { label in departures.filter { $0.platform?.label == label } } ?? departures
             if platformFilter == nil, let match, match.isConfident {
-                let atMine = filtered.filter { $0.platform?.label == match.label }
-                let others = filtered.filter { $0.platform?.label != match.label }
+                let atMine = filtered.filter(match.matches)
+                let others = filtered.filter { !match.matches($0) }
                 if !atMine.isEmpty {
                     list(title: "An deinem \(atMine.first?.mode.platformWord ?? "Steig") \(match.label)", symbol: "location.fill", departures: atMine, highlight: match.label, limit: 8, tint: Palette.accent)
                 }
@@ -137,7 +156,7 @@ struct BoardSection: View {
                     list(title: atMine.isEmpty ? "Nächste Abfahrten" : "Andere Steige", symbol: "signpost.right.and.left", departures: others, highlight: nil, limit: showAll ? 60 : 8, tint: nil)
                 }
             } else {
-                list(title: "Nächste Abfahrten", symbol: "clock.fill", departures: filtered, highlight: match?.label, limit: showAll ? 60 : 14, tint: nil)
+                list(title: "Nächste Abfahrten", symbol: "clock.fill", departures: filtered, highlight: match?.isConfident == true ? match?.label : nil, limit: showAll ? 60 : 14, tint: nil)
             }
         }
     }
@@ -188,27 +207,29 @@ struct BoardSection: View {
 
 struct PlatformBanner: View {
     let match: PlatformMatch
-    let mode: TransitMode
 
     var body: some View {
         HStack(spacing: 14) {
             ZStack {
                 Circle().fill(Palette.accent.gradient).frame(width: 46, height: 46)
-                Text(match.label)
-                    .font(.title3.weight(.heavy))
-                    .fontDesign(.rounded)
-                    .foregroundStyle(.white)
-                    .minimumScaleFactor(0.5)
-                    .padding(4)
+                if match.alternative != nil {
+                    Image(systemName: "arrow.left.and.right").foregroundStyle(.white)
+                } else {
+                    Text(match.label).font(.title3.weight(.heavy)).foregroundStyle(.white)
+                        .lineLimit(1).minimumScaleFactor(0.55).frame(width: 40)
+                }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(match.isConfident ? "Du stehst an \(mode.platformWord) \(match.label)" : "Wahrscheinlich \(mode.platformWord) \(match.label)")
-                    .font(.headline)
-                Text(match.isConfident
-                     ? "Automatisch per Standort erkannt · \(Formatting.distance(match.distance))"
-                     : "Steige liegen nah beieinander – bitte kurz prüfen")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(match.title).font(.headline)
+                if let section = match.section {
+                    Label("Nahe Abschnitt " + section, systemImage: "signpost.right.fill")
+                        .font(.subheadline.bold()).foregroundStyle(Palette.accent)
+                }
+                Text("GPS ±\(Formatting.distance(match.accuracy)) · Beschilderung prüfen")
+                    .font(.caption).foregroundStyle(.secondary)
+                if match.rail {
+                    Text("© OpenStreetMap-Mitwirkende · VRR").font(.caption2).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Image(systemName: "location.fill.viewfinder")

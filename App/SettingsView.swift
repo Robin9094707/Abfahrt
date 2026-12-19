@@ -19,7 +19,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle(isOn: $model.settings.detectPlatform) {
-                        Label("Steig automatisch erkennen", systemImage: "location.fill.viewfinder")
+                        Label("Gleise und Steige erkennen", systemImage: "location.fill.viewfinder")
                     }
                     Picker(selection: $model.settings.searchRadius) {
                         ForEach([500.0, 750, 1_000, 1_500, 2_000], id: \.self) { value in
@@ -38,7 +38,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Abfahrten")
                 } footer: {
-                    Text("Der VRR liefert für viele Haltestellen die genaue Position jedes Steigs. Abfahrt vergleicht sie mit deinem Standort und zeigt die Busse an deinem Steig zuerst.")
+                    Text("Abfahrt vergleicht mehrere Standortmessungen mit VRR-Haltepunkten und kartierten Bahnsteigkanten. Unter „Gleisabschnitte“ kannst du am Bahnhof eigene Schilder speichern.")
                 }
 
                 Section {

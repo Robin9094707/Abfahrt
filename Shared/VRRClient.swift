@@ -135,7 +135,7 @@ struct VRRClient: Sendable {
                 guard let url = components.url else { throw VRRError.invalidRequest }
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? self.timeout)
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
-                request.setValue("Abfahrt-iOS/3.3", forHTTPHeaderField: "User-Agent")
+                request.setValue("Abfahrt-iOS/3.4", forHTTPHeaderField: "User-Agent")
 
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse else { throw VRRError.invalidResponse }

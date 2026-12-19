@@ -1,7 +1,17 @@
-# Abfahrt 3.3.0
+# Abfahrt 3.4.0
 
 Native iOS-App für Live-Abfahrten im VRR – tiefschwarzes, ruhiges Design mit Liquid Glass nur dort, wo es hingehört (Tab-Leiste, schwebende Bedienelemente).
 **Kein eigener Server:** Das iPhone (und die Widgets) fragen die öffentliche VRR-Schnittstelle direkt ab.
+
+## Neu in 3.4.0 (Build 8)
+
+- Die Tafel vergleicht bis zu sechs frische Standortmessungen mit VRR-Haltepunkten und kartierten Bahnsteigkanten. Bei Mehrdeutigkeit werden zwei mögliche Gleise angezeigt oder die Zuordnung entfällt. GPS erkennt keine Bahnhofsebene zuverlässig.
+- „Gleisabschnitte und eigene Schilder“ zeigt die lokale Abdeckung. Direkt am Schild kann man einen eigenen Punkt speichern oder per Wischgeste löschen. Die App speichert diese Punkte lokal und löscht sie beim Zurücksetzen. Die Angabe „Nahe Abschnitt“ gilt nur in der Nähe eines passenden Schilds. Abschnittsgrenzen und die Halteposition einzelner Wagen sind nicht bekannt.
+- Nach dem Einchecken sucht „Fahrzeugnamen suchen“ auf Wunsch 20 Sekunden im Vordergrund. Der experimentelle Filter akzeptiert nur wiederholt gut empfangene BLE-Namen nach dem Muster Betreiber, Fahrzeugtyp und Nummer. Diese Heuristik ist kein bestätigtes VRR-Funkformat. Kein Zugriff auf eezy, keine Verbindung, keine dauerhafte Speicherung und keine automatische Änderung der Fahrt.
+
+### Daten der Bahnsteige
+
+[© OpenStreetMap-Mitwirkende](https://www.openstreetmap.org/copyright), [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), [NRW-Auszug von Geofabrik](https://download.geofabrik.de/europe/germany/nordrhein-westfalen.html), abgerufen am 19.12.2026. Zuordnung zum VRR-Halteverzeichnis anhand der GTFS-Daten der Verkehrsverbund Rhein-Ruhr AöR (CC BY, Quelle unten). Die abgeleitete Datenbank [Platforms.json](App/Resources/Platforms.json) steht unter ODbL 1.0. Erzeugung mit Python, osmium und `python3 Tools/build_platforms.py nrw.osm.pbf google_transit.zip`. Die räumliche Zuordnung ist eine Näherung. Im aktuellen Auszug liegen für 85 Halte insgesamt 293 Kanten und 145 Schilder vor, davon in Duisburg Hbf zwölf Kanten und zwei Schilder.
 
 ## Neu in 3.3.0 (Build 7)
 

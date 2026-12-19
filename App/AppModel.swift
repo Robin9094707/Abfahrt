@@ -28,13 +28,6 @@ final class StopBoard {
     static let empty = StopBoard()
 }
 
-/// Vermuteter Steig, an dem die Person gerade steht.
-struct PlatformMatch: Equatable {
-    var label: String
-    var distance: Double
-    var isConfident: Bool
-}
-
 enum HerePhase: Equatable {
     case needsPermission
     case denied
@@ -400,36 +393,21 @@ final class AppModel {
 
     // MARK: Steig-Erkennung
 
-    /// Ermittelt anhand der Steig-Koordinaten des VRR den Steig, an dem du stehst.
-    /// Streng: Nur wenn du wirklich an einem Steig stehst. „Wahrscheinlich“ nur, wenn du sehr nah dran bist.
-    func detectedPlatform(for stop: Stop, departures: [Departure]) -> PlatformMatch? {
-        guard settings.detectPlatform,
-              let current = location.current,
-              current.horizontalAccuracy > 0, current.horizontalAccuracy <= 35,
-              Date().timeIntervalSince(current.timestamp) < 60 else { return nil }
-        let point = GeoPoint(latitude: current.coordinate.latitude, longitude: current.coordinate.longitude)
-        if let stopCoordinate = stop.coordinate, point.distance(to: stopCoordinate) > 200 { return nil }
-
-        var platforms: [String: GeoPoint] = [:]
-        for departure in departures {
-            if let platform = departure.platform, let coordinate = platform.coordinate, platforms[platform.label] == nil {
-                platforms[platform.label] = coordinate
-            }
+    var personalSigns: [String: [SectionSign]] = {
+        guard let data = UserDefaults.standard.data(forKey: "personalSigns") else { return [:] }
+        return (try? JSONDecoder().decode([String: [SectionSign]].self, from: data)) ?? [:]
+    }() {
+        didSet {
+            UserDefaults.standard.set(try? JSONEncoder().encode(personalSigns), forKey: "personalSigns")
         }
-        guard !platforms.isEmpty else { return nil }
-        let ranked = platforms
-            .map { (label: $0.key, distance: point.distance(to: $0.value)) }
-            .sorted { $0.distance < $1.distance }
-        guard let best = ranked.first else { return nil }
-        let accuracy = current.horizontalAccuracy
-        // Weiter als 35 m vom nächsten Steig entfernt: Du stehst an keinem Steig.
-        guard best.distance <= 35 else { return nil }
-        let margin = ranked.count > 1 ? ranked[1].distance - best.distance : .infinity
-        let clearlyClosest = margin >= max(6, accuracy * 0.5)
-        let confident = best.distance <= min(20, max(10, accuracy * 0.8)) && clearlyClosest
-        // „Wahrscheinlich“ nur sehr nah dran und mit erkennbarem Abstand zum Nachbarsteig.
-        guard confident || (best.distance <= 25 && margin >= 4) else { return nil }
-        return PlatformMatch(label: best.label, distance: best.distance, isConfident: confident)
+    }
+
+    func detectedPlatform(for stop: Stop, departures: [Departure]) -> PlatformMatch? {
+        guard settings.detectPlatform, location.isAuthorized,
+              (location.current?.speed ?? 0) < 5 else { return nil }
+        let id = Self.globalStopID(stop.id)
+        return PlatformLocator.locate(samples: location.platformSamples, departures: departures,
+                                      layout: StationLayout.all[id], personal: personalSigns[id] ?? [])
     }
 
     // MARK: Fahrtverlauf
@@ -628,6 +606,7 @@ final class AppModel {
         await LiveActivityService.end()
         await endNavigation()
         SharedStore.resetAll()
+        personalSigns = [:]
         savedPlaces = []
         recentPlaces = []
         tripOptions = TripOptions()

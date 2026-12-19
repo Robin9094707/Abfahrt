@@ -77,6 +77,7 @@ struct TripView: View {
                         .allowsHitTesting(false)
                     if model.tripLive?.phase == .missed { missedCard(checkIn) }
                     statusCard(checkIn)
+                    VehicleScanCard().id(checkIn.departure.id)
                     stopsCard(checkIn)
                 }
                 .padding(.horizontal, 14)

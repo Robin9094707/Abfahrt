@@ -20,6 +20,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private var backgroundSession: CLBackgroundActivitySession?
 
     private(set) var status: CLAuthorizationStatus
+    private(set) var platformSamples: [PlatformLocator.Sample] = []
     private(set) var current: CLLocation?
     private(set) var isRunning = false
     private(set) var isInBackgroundMode = false
@@ -94,7 +95,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         switch value {
         case .navigation:
             manager.desiredAccuracy = kCLLocationAccuracyBest
-            manager.distanceFilter = 8
+            manager.distanceFilter = kCLDistanceFilterNone
         case .turnByTurn:
             manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             manager.distanceFilter = kCLDistanceFilterNone
@@ -137,6 +138,11 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
            abs(current.timestamp.timeIntervalSince(location.timestamp)) < 30 {
             return
         }
+        guard location.timestamp >= (current?.timestamp ?? .distantPast) else { return }
+        let sample = PlatformLocator.Sample(point: GeoPoint(latitude: location.coordinate.latitude,
+                                                           longitude: location.coordinate.longitude),
+                                            accuracy: location.horizontalAccuracy, date: location.timestamp)
+        platformSamples = Array((platformSamples + [sample]).suffix(6))
         current = location
         onUpdate?(location)
     }
